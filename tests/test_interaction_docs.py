@@ -655,9 +655,8 @@ def test_draft_status_does_not_reopen_completed_chat_work() -> None:
         "chat requests, transcripts and replay, scoring and intervals, the fitted files, "
         "power and coverage under the registered rules, the second seal, "
         "run guards and step state, "
-        "calibration, closed-loop and recall "
-        "are implemented and tested; held-out and report "
-        "remain open" in readme
+        "calibration, closed-loop, recall and held-out "
+        "are implemented and tested. The report remains open" in readme
     )
     design = " ".join((NOTE.parent / "design.md").read_text().split())
     assert (

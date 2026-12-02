@@ -1,14 +1,18 @@
 """Guarded scoring with synthetic sources and injected decision replies."""
 
 import json
+import random
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import numpy as np
 import pytest
 
+from tests import synthetic_groups
 from tests.test_interaction_seal import ready, sealed_repository
 from zoon.interaction import (
     budget,
@@ -28,7 +32,7 @@ from zoon.interaction import (
     simulation,
     steps,
 )
-from zoon.interaction.games import GAMES
+from zoon.interaction.games import GAMES, ROUNDS
 from zoon.interaction.measure import Floats
 from zoon.pilot import clients
 
@@ -255,6 +259,8 @@ def test_ensemble_is_indexed_by_simulated_group_number() -> None:
         cap = min(GAMES[cell].endowments)
         return kernel.Run(((index % (cap + 1),) * GAMES[cell].size,) * 20, ())
 
+    with pytest.raises(ValueError, match="registered ensemble size"):
+        held_out.ensemble(names[:-1], rebuild)
     result = held_out.ensemble(names, rebuild)
     for cell, values in result.items():
         expected = [rebuild(f"{cell}/{n}.jsonl", cell, n) for n in range(100)]
@@ -399,3 +405,155 @@ def test_held_out_stub_is_refused_before_guarding(
     with pytest.raises(clients.GuardRefusal, match="held-out is unavailable in stub mode"):
         runner.execute("held-out")
     assert not runner.guard.directory.exists()
+
+
+@pytest.fixture(scope="session")
+def full_ensemble(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    home = tmp_path_factory.mktemp("synthetic")
+    start = perf_counter()
+
+    def repeated_history(rng: random.Random, cell: str) -> data.Rounds:
+        stream = random.Random(cell)
+        return tuple(
+            tuple(stream.randint(0, endowment) for endowment in GAMES[cell].endowments)
+            for _ in range(ROUNDS)
+        )
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(synthetic_groups, "_rounds", repeated_history)
+        root, _ = sealed_repository(home, patch)
+
+    runner = run.Run(root, client=clients.StubClient("decision"))
+    gate = runner.guard
+    directory = root / "interaction"
+    laws = registered.read_fitted(directory / "fitted.json", directory / "data-manifest.json")
+    table = registered.read_amounts(directory / "amounts.json", directory / "data-manifest.json")
+    amounts = kernel.Amounts({key: values[:1] for key, values in table.rows.items()})
+    saved: dict[str, Any] = {}
+    now = perf_counter()
+
+    def probability(view: kernel.View) -> Floats:
+        return np.full(5, 0.2)
+
+    with gate.lock():
+        gate.before("calibrate")
+        numbers = [2.7, 0.5, -0.4, 0.1, 0.2]
+        gate.save(
+            "calibrate", {"recalibration": numbers}, families=("decision",), status="completed"
+        )
+        gate.before("closed-loop")
+        store = simulation.Store(gate, saved, lambda: None)
+        agents: dict[str, kernel.Agent] = {
+            **{arm: kernel.Coded(law) for arm, law in laws.items()},
+            "prompted": probability,
+        }
+        for arm, agent in agents.items():
+            simulated = score.simulate(agent, amounts, open_channel=arm != "alone")
+            outputs: dict[str, str] = {}
+            for cell, games in simulated.logs.items():
+                outputs.update(store.record(arm, cell, games))
+            saved["digests"].update(outputs)
+            saved["simulations"][arm] = sorted(outputs)
+        gate.save("closed-loop", saved, families=("decision", "chat"), status="completed")
+        gate.before("recall")
+        gate.save(
+            "recall",
+            {"chat": {"status": "unusable", "cause": "WITHDRAWN", "endings": []}},
+            families=("decision", "chat"),
+            status="completed",
+        )
+    print(
+        f"Prepared 2,400 simulation logs in {perf_counter() - now:.1f}s "
+        f"({perf_counter() - start:.1f}s with the seal)."
+    )
+    return root
+
+
+def test_full_held_out_run_resumes_with_scores_and_registered_ensembles(
+    full_ensemble: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    start = perf_counter()
+    root = full_ensemble
+    monkeypatch.setitem(sys.modules, "matio", synthetic_groups.FakeMatio)
+    seen: list[bytes] = []
+    receipts: dict[bytes, clients.Response] = {}
+    fitted_games: list[set[str]] = []
+    original_fit = registered.fit
+
+    def fit(training: Sequence[data.Group]) -> dict[str, person.Person]:
+        fitted_games.append({group.cell for group in training})
+        return original_fit(training)
+
+    monkeypatch.setattr(registered, "fit", fit)
+
+    class Replies(clients.StubClient):
+        def ask(self, request: clients.Request) -> clients.Response:
+            key = clients.canonical(request)
+            if len(seen) == 7:
+                seen.append(key)
+                raise clients.StepFailure("reply unavailable")
+            seen.append(key)
+            response = super().ask(request)
+            receipts[key] = response
+            return response
+
+    client = Replies("decision")
+    runner = run.Run(root, client=client)
+    observed: list[data.Group] = []
+    original_reader = data.open_held_out
+
+    def reader(permit: object) -> list[data.Group]:
+        result = original_reader(permit)
+        observed.extend(result)
+        return result
+
+    monkeypatch.setattr(data, "open_held_out", reader)
+    with pytest.raises(clients.StepFailure, match="reply unavailable"):
+        runner.execute("held-out")
+    path = runner.guard.directory / "held-out.json"
+    interrupted = json.loads(path.read_bytes())["payload"]
+    assert len(observed) == 143
+    assert interrupted["calls"] == 7
+    assert set(interrupted["h2"]) == {"alone"}
+    assert set(interrupted["h3"]) == {"alone", "prompted"}
+    assert set(interrupted["coverage"]) == {"zoon", "alone", "prompted"}
+    assert set(interrupted["game_left_out"]) == set(GAMES)
+    assert set(interrupted["below_floor"]) == {"zoon", "alone"}
+    assert "outcome" not in interrupted
+
+    # A new driver and a new client admission must use the recorded replies.
+    resumed = run.Run(root, client=client)
+    state = resumed.execute("held-out")
+    result = state["payload"]
+    assert state["status"] == "completed"
+    assert observed[:143] == observed[143:]
+    assert result["first_started"] == interrupted["first_started"]
+    assert set(result["outcome"]) == {"H2", "H3"}
+    assert result["h3"] == interrupted["h3"]
+    assert result["summaries"] == interrupted["summaries"]
+    assert set(result["h2"]) == {"alone", "prompted"}
+    assert set(result["h2_rescored"]) == {"alone", "prompted"}
+    assert set(result["below_floor"]) == {"zoon", "alone", "prompted"}
+    assert all(seen.count(key) == 1 for key in seen[:7])
+    assert seen.count(seen[7]) == 2
+    assert fitted_games == [set(GAMES) - {cell} for cell in sorted(GAMES)] * 2
+
+    counts = {cell: 0 for cell in GAMES}
+    first_group: dict[str, data.Group] = {}
+    for group in observed[:143]:
+        counts[group.cell] += 1
+        first_group.setdefault(group.cell, group)
+    recalibration = prompted.Recalibration(2.7, (0.5, -0.4, 0.1, 0.2))
+    below = 0
+    for cell, group in first_group.items():
+        game = GAMES[cell]
+        for r, row in enumerate(group.rounds, 1):
+            for seat, points in enumerate(row):
+                view = prompted.training_view(group, seat, r)
+                receipt = receipts[clients.canonical(prompted.request(view))]
+                probabilities = np.array([receipt.probabilities[a] for a in prompted.ANSWERS])
+                chosen = measure.band(points, game.endowments[seat])
+                if recalibration.apply(probabilities)[chosen] < score.SCORING_FLOOR:
+                    below += counts[cell]
+    assert result["below_floor"]["prompted"] == below
+    print(f"Interrupted and resumed the full guarded step in {perf_counter() - start:.1f}s.")
