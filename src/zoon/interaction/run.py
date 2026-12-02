@@ -14,6 +14,7 @@ import numpy as np
 
 from zoon.interaction import budget, chat, data, decisions, measure, prompted, score, steps
 from zoon.interaction.guard import (
+    ORDER,
     Guard,
     Outcome,
     StateReplacedError,
@@ -85,6 +86,8 @@ class Run:
             return self.steps.execute(step, repair, end_chat)
         if end_chat is not None:
             raise clients.GuardRefusal("ending chat is accepted only for closed-loop or recall")
+        if step == "report":
+            return self.steps.report(repair)
         if step != "calibrate":
             raise clients.GuardRefusal("unknown or unimplemented step")
         with self.guard.lock():
@@ -240,7 +243,7 @@ class Parser(argparse.ArgumentParser):
 
 def main(arguments: Sequence[str] | None = None) -> int:
     parser = Parser(description=__doc__)
-    parser.add_argument("step", choices=("calibrate", "closed-loop", "recall", "held-out"))
+    parser.add_argument("step", choices=ORDER)
     parser.add_argument("--stub", action="store_true")
     parser.add_argument("--end-chat", metavar="REASON", help="end chat if its request fails")
     parser.add_argument("--repair", help="reason for the committed repair snapshot")
@@ -266,8 +269,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
                 print(f"[chat ending] ending already recorded: {ending}")
             else:
                 print("[chat ending] flag had no effect")
-        payload = state["payload"]
         print(f"[interaction {state['mode']}] {args.step} = {state['status']}")
+        if args.step == "report":
+            return 0
+        payload = state["payload"]
         print(
             f"[decision] calls = {payload['calls']} | input tokens = {payload['input_tokens']} | "
             f"output tokens = {payload['output_tokens']} | USD = {payload['spending']}"

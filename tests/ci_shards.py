@@ -10,6 +10,7 @@ STEP_FILES = (
     "tests/test_interaction_steps.py",
     "tests/test_interaction_step_faults.py",
     "tests/test_interaction_recovery.py",
+    "tests/test_interaction_report.py",
     "tests/test_interaction_continuation.py",
     "tests/test_interaction_http_boundary.py",
 )

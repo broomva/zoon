@@ -8,6 +8,7 @@ from typing import Any
 
 from zoon.interaction import budget, chat, data, decisions, held_out, score, simulation
 from zoon.interaction.guard import (
+    ORDER,
     Guard,
     Outcome,
     StateReplacedError,
@@ -276,6 +277,17 @@ class Steps:
                 if isinstance(error, decisions.StorageFault):
                     raise clients.StepFailure("could not persist decision transcript") from None
                 raise
+
+    def report(self, repair: str | None) -> dict[str, Any]:
+        with self.guard.lock():
+            self.guard.before("report", repair)
+            states = [state for name in ORDER[:-1] if (state := self.guard.state(name))]
+            return self.guard.save(
+                "report",
+                {"steps": {state["step"]: state["commit"] for state in states}},
+                families=("decision", "chat"),
+                status="completed",
+            )
 
     def _utc_now(self) -> datetime:
         return self.clock().astimezone(UTC)
