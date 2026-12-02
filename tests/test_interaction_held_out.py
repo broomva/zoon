@@ -265,6 +265,19 @@ def test_time_limit_keeps_first_start_and_saved_scores(
         runner.guard.before("report")
 
 
+def test_held_out_normalizes_injected_local_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = prepared(tmp_path, monkeypatch)
+    started = datetime(2026, 1, 1, tzinfo=UTC)
+    local_time = started.astimezone().replace(tzinfo=None)
+    runner.steps.clock = lambda: local_time
+    monkeypatch.setattr(steps.Steps, "held_out", Mock(return_value={}))
+    state = runner.execute("held-out")
+    assert state["status"] == "completed"
+    assert state["payload"]["first_started"] == started.isoformat()
+
+
 def test_ensemble_is_indexed_by_simulated_group_number() -> None:
     names = sorted(f"{cell}/{n}.jsonl" for cell in GAMES for n in range(100))
 

@@ -143,7 +143,7 @@ class Steps:
             self.payload["recall"] = [asdict(reply) for reply in chat.read_recall(transcript)]
         payload = self.payload
         if self.step == "held-out" and "first_started" not in payload:
-            payload = {**payload, "first_started": self.clock().astimezone(UTC).isoformat()}
+            payload = {**payload, "first_started": self._utc_now().isoformat()}
         result = self.guard.save(
             self.step, payload, families=("decision", "chat"), status=status, reason=reason
         )
@@ -277,9 +277,12 @@ class Steps:
                     raise clients.StepFailure("could not persist decision transcript") from None
                 raise
 
+    def _utc_now(self) -> datetime:
+        return self.clock().astimezone(UTC)
+
     def time_limit_reached(self) -> bool:
         first_started = datetime.fromisoformat(self.payload["first_started"])
-        return self.clock() - first_started > timedelta(days=30)
+        return self._utc_now() - first_started > timedelta(days=30)
 
     def terminal(self, outcome: Outcome) -> dict[str, Any]:
         self.payload["outcome"] = {"H2": "no verdict", "H3": "no verdict", "reason": outcome.name}
