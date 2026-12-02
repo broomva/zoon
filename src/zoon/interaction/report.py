@@ -169,7 +169,7 @@ def payload_for(states: Sequence[dict[str, Any]], step: str) -> dict[str, Any]:
     return {}
 
 
-def scores(held: Mapping[str, Any]) -> list[str]:
+def scores(held: Mapping[str, Any], chat_usable: bool) -> list[str]:
     primary = [
         (hypothesis.upper(), arm, *(row[key] for key in COMPARISON_FIELDS))
         for hypothesis in ("h2", "h3")
@@ -213,6 +213,7 @@ def scores(held: Mapping[str, Any]) -> list[str]:
             [
                 (arm, summary, *row)
                 for arm, values in sorted(held.get("summaries", {}).items())
+                if arm != "chat" or chat_usable
                 for summary, row in sorted(values.items())
             ],
         )
@@ -224,6 +225,7 @@ def scores(held: Mapping[str, Any]) -> list[str]:
             [
                 (arm, summary, value)
                 for arm, values in sorted(held.get("coverage", {}).items())
+                if arm != "chat" or chat_usable
                 for summary, value in sorted(values.items())
             ],
         )
@@ -309,6 +311,56 @@ def recognition(states: Sequence[dict[str, Any]]) -> list[str]:
             lines.extend(["", fence, reply, fence, ""])
         else:
             lines.extend(["", "no reply", ""])
+    return lines
+
+
+def chat_status(states: Sequence[dict[str, Any]]) -> dict[str, str | None]:
+    if not any(state["step"] == "recall" and state["status"] == "completed" for state in states):
+        return {"status": "not run", "cause": None}
+    recall = payload_for(states, "recall").get("chat", {})
+    held = payload_for(states, "held-out").get("chat", {})
+    cause = recall.get("cause") or held.get("cause")
+    if cause:
+        return {"status": "unusable", "cause": cause}
+    return {"status": recall.get("status", "not run"), "cause": None}
+
+
+def chat_section(states: Sequence[dict[str, Any]], final: Mapping[str, str | None]) -> list[str]:
+    held = payload_for(states, "held-out")
+    records = [
+        (state["step"], state["payload"]["chat"])
+        for state in states
+        if "status" in state["payload"].get("chat", {})
+    ]
+    lines = ["", "## Chat arm", "", f"- Status: {final['status']}"]
+    if final["cause"]:
+        lines.append(f"- Cause: {final['cause']}")
+    lines.extend(
+        table(
+            "Saved chat records",
+            ("Step", "Status", "Cause", "Answered decisions", "Endings"),
+            [
+                (
+                    step,
+                    row["status"],
+                    row["cause"],
+                    row["answered_decisions"],
+                    json.dumps(row["endings"], ensure_ascii=False, sort_keys=True),
+                )
+                for step, row in records
+            ],
+        )
+    )
+    if final["status"] == "usable" and (comparison := held.get("chat_comparison")) is not None:
+        recall = payload_for(states, "recall").get("recall", [])
+        label = "possibly recalled" if any(row["flagged"] for row in recall) else None
+        lines.extend(
+            table(
+                "Chat comparison",
+                ("Comparator", *INTERVAL_COLUMNS, "Recognition"),
+                [("chat", *comparison, label)],
+            )
+        )
     return lines
 
 
@@ -403,9 +455,10 @@ def render(
     states: Sequence[dict[str, Any]],
     fitted: Mapping[str, int],
     record: Record,
+    final_chat: Mapping[str, str | None],
 ) -> bytes:
     lines = ["# Interaction test result", "", *render_verdicts(outcome)]
-    lines.extend(scores(payload_for(states, "held-out")))
+    lines.extend(scores(payload_for(states, "held-out"), final_chat["status"] == "usable"))
     lines.extend(["", "Supervision of the arms is unequal."])
     lines.extend(calibration(payload_for(states, "calibrate"), fitted))
     lines.extend(["", "## Null-interaction checks", ""])
@@ -415,6 +468,7 @@ def render(
     if replay:
         lines.extend(["", "## Replay", ""])
         lines.extend(f"- {check}: {status}" for check, status in sorted(replay.items()))
+    lines.extend(chat_section(states, final_chat))
     lines.extend(recognition(states))
     lines.extend(receipts(states))
     lines.extend(record.lines(states))

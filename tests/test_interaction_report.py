@@ -1,5 +1,7 @@
 """The guarded report consumes saved state without calling either service."""
 
+import shutil
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -18,6 +20,7 @@ from zoon.interaction import (
     registered,
     report,
     run,
+    score,
     simulation,
 )
 from zoon.interaction.games import GAMES
@@ -36,13 +39,17 @@ def runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> run.Run:
 
 
 def save_prior(
-    runner: run.Run, *, terminal: str | None = None, outcome: guard.Outcome = guard.Outcome.CAP
+    runner: run.Run,
+    *,
+    terminal: str | None = None,
+    outcome: guard.Outcome = guard.Outcome.CAP,
+    payloads: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     gate = runner.guard
     with gate.lock():
         for step in guard.ORDER[:-1]:
             gate.before(step)
-            payload: dict[str, Any] = {}
+            payload = dict((payloads or {}).get(step, {}))
             if step == terminal:
                 payload["outcome"] = {
                     "H2": "no verdict",
@@ -384,7 +391,13 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
         ],
     )
     text = report.render(
-        report.verdicts(states), {}, {}, states, {"zoon": 20, "alone": 18}, record
+        report.verdicts(states),
+        {},
+        {},
+        states,
+        {"zoon": 20, "alone": 18},
+        record,
+        report.chat_status(states),
     ).decode()
     assert (
         "- H2: no verdict\n- H3: no verdict\n- Run ended: " + guard.Outcome.TIME_LIMIT.value in text
@@ -500,3 +513,98 @@ def test_report_keeps_absolute_paths_and_connection_metadata_out_of_output(
     assert str(gate.root) not in text and secret not in text
     assert "Restore entry point from [path omitted]" in text
     assert "src/code.py" in text
+
+
+def test_chat_replay_cannot_change_the_gating_comparisons_or_verdicts(
+    runner: run.Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = runner.guard
+    game = GAMES["2-FE"]
+    with gate.lock():
+        gate.before("calibrate")
+        transcript = runner.steps.transcript(read_only=False)
+        session = chat.Session(transcript, chat.StubClient(), budget.Decimal(2544))
+        completed = chat.play(game, session, "registered|2-FE|0")
+        recall = [asdict(reply) for reply in chat.recall(session)]
+        recall[0]["flagged"] = True
+        raw = transcript.read_bytes()
+        runner.steps.session = session
+        chat_record = runner.steps.chat_record()
+        assert chat_record["transcript"]["digest"] == guard.digest(raw)
+    name = "run/live/closed-loop/chat/2-FE/0.jsonl"
+    gating = {
+        "alone": {
+            "estimate": 0.02,
+            "lower": 0.01,
+            "upper": 0.03,
+            "threshold": score.H2_THRESHOLD,
+            "estimate_passes": True,
+            "lower_passes": True,
+            "verdict": "passed",
+        },
+        "prompted": {
+            "estimate": -0.02,
+            "lower": -0.03,
+            "upper": -0.01,
+            "threshold": score.H2_THRESHOLD,
+            "estimate_passes": False,
+            "lower_passes": False,
+            "verdict": "failed",
+        },
+    }
+    h3 = {arm: {**row, "threshold": score.H3_THRESHOLD} for arm, row in gating.items()}
+    save_prior(
+        runner,
+        payloads={
+            "closed-loop": {"chat_logs": {name: guard.digest(completed.bytes)}},
+            "recall": {"chat": chat_record, "recall": recall},
+            "held-out": {
+                "outcome": {"H2": "failed", "H3": "failed"},
+                "h2": gating,
+                "h3": h3,
+                "chat_comparison": [0.25, 0.1, 0.75],
+                "coverage": {"chat": {"level": 0.32}},
+                "summaries": {"chat": {"level": [1, 2, 3]}},
+            },
+        },
+    )
+    copy = shutil.copytree(gate.root, tmp_path / "alternate")
+    # The chat log is intentionally absent. Replay uses the transcript and the recorded hash.
+    assert not (gate.storage / name).exists()
+    baseline = runner.execute("report")
+    before = (gate.root / report.RESULT_PATH).read_text()
+    assert baseline["payload"]["chat"] == {"status": "usable", "cause": None}
+    assert table_rows(before, "Chat comparison") == [
+        ["chat", "0.25", "0.1", "0.75", "possibly recalled"]
+    ]
+    assert table_rows(before, "H3 coverage") == [["chat", "level", "0.32"]]
+    assert table_rows(before, "H3 summary differences") == [["chat", "level", "1", "2", "3"]]
+    assert table_rows(before, "Saved chat records") == [["recall", "usable", "—", "40", "[]"]]
+
+    broken = run.Run(copy, client=clients.StubClient("decision"))
+    monkeypatch.setattr(chat, "rebuild", Mock(side_effect=ValueError("rebuild failed")))
+    alternate = broken.execute("report")
+    after = (copy / report.RESULT_PATH).read_text()
+    assert alternate["payload"]["chat"] == {"status": "unusable", "cause": "REPLAY"}
+    assert "- Status: unusable\n- Cause: REPLAY\n" in after
+    assert alternate["payload"]["outcome"] == baseline["payload"]["outcome"]
+    assert before.split("## Gating comparisons")[0] == after.split("## Gating comparisons")[0]
+    assert len(table_rows(before, "Gating comparisons")) == 4
+    assert table_rows(after, "Gating comparisons") == table_rows(before, "Gating comparisons")
+    assert not table_rows(after, "Chat comparison")
+    assert not table_rows(after, "H3 coverage")
+    assert not table_rows(after, "H3 summary differences")
+
+
+def test_terminal_before_recall_labels_chat_not_run(runner: run.Run) -> None:
+    prior: dict[str, Any] = {
+        "status": "unusable",
+        "cause": "CAP",
+        "answered_decisions": 3,
+        "endings": [],
+    }
+    save_prior(runner, terminal="recall", payloads={"closed-loop": {"chat": prior}})
+    runner.execute("report")
+    text = (runner.guard.root / report.RESULT_PATH).read_text()
+    assert "## Chat arm\n\n- Status: not run\n" in text
+    assert table_rows(text, "Saved chat records") == [["closed-loop", "unusable", "CAP", "3", "[]"]]

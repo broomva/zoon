@@ -306,6 +306,19 @@ class Steps:
             manifest = directory / "data-manifest.json"
             laws = registered.read_fitted(directory / "fitted.json", manifest)
             amounts = registered.read_amounts(directory / "amounts.json", manifest)
+            chat_status = report.chat_status(states)
+            if chat_status["status"] == "usable":
+                try:
+                    self.replay_chat(states)
+                except (
+                    chat.Unusable,
+                    chat.GuardRefusal,
+                    chat.Interruption,
+                    ValueError,
+                    LookupError,
+                    TypeError,
+                ):
+                    chat_status = {"status": "unusable", "cause": chat.Cause.REPLAY.name}
             old = self.guard.state("report")
             repairs = self.guard.repairs
             if old:
@@ -326,11 +339,12 @@ class Steps:
                 states,
                 {arm: law.candidate.count for arm, law in laws.items()},
                 record,
+                chat_status,
             )
             chat.protect(raw.decode())
             result = self.guard.save(
                 "report",
-                {"outcome": outcome, "digest": digest(raw)},
+                {"outcome": outcome, "digest": digest(raw), "chat": chat_status},
                 families=("decision", "chat"),
                 status="completed",
             )
@@ -364,6 +378,20 @@ class Steps:
                     matched = False
                 checks[f"prompted transcript {name}"] = "passed" if matched else "failed"
         return checks
+
+    def replay_chat(self, states: list[dict[str, Any]]) -> None:
+        receipt = report.payload_for(states, "recall")["chat"]["transcript"]
+        rebuild = chat.recorded_game_rebuilder(
+            self.transcript(), receipt["digest"], receipt["lines"]
+        )
+        logs = report.payload_for(states, "closed-loop").get("chat_logs", {})
+        if not logs:
+            raise chat.Unusable(chat.Cause.REPLAY)
+        for name, expected in sorted(logs.items()):
+            path = Path(name)
+            cell = path.parent.name
+            group = f"{score.SIMULATION_PREFIX}|{cell}|{int(path.stem)}"
+            rebuild(kernel.GAMES[cell], group, expected)
 
     @staticmethod
     def write_report(path: Path, raw: bytes) -> None:

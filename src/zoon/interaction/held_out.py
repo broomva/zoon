@@ -20,7 +20,7 @@ from zoon.interaction import (
     simulation,
 )
 from zoon.interaction.games import GAMES
-from zoon.interaction.guard import Guard, digest
+from zoon.interaction.guard import Guard
 from zoon.interaction.measure import Floats
 
 
@@ -151,16 +151,11 @@ def band_ensembles(
 def chat_ensemble(
     transcript: chat.Transcript, record: Mapping[str, Any], logs: Mapping[str, str]
 ) -> dict[str, Floats]:
-    verified = chat.replay_transcript(transcript, record["digest"])
-    if len(transcript.entries) + 1 != record["lines"]:
-        raise chat.Unusable(chat.Cause.REPLAY)
+    recorded_game = chat.recorded_game_rebuilder(transcript, record["digest"], record["lines"])
 
     def rebuild(name: str, cell: str, number: int) -> kernel.Run:
         group = f"{score.SIMULATION_PREFIX}|{cell}|{number}"
-        run = chat.rebuild(GAMES[cell], group, verified)
-        if digest(run.bytes) != logs[name]:
-            raise chat.Unusable(chat.Cause.REPLAY)
-        return run
+        return recorded_game(GAMES[cell], group, logs[name])
 
     return ensemble(tuple(logs), rebuild)
 
