@@ -4,6 +4,7 @@ import json
 import random
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import combinations
 from math import exp, log
@@ -214,15 +215,16 @@ def test_open_loop_reuses_closed_loop_answers_in_coded_order(tmp_path: Path) -> 
                 )
 
 
-@pytest.mark.parametrize("expiry", ["resume", "complete"])
+@pytest.mark.parametrize("check", ["resume", "complete"])
+@pytest.mark.parametrize("seconds", [-1, 0, 1])
 def test_time_limit_keeps_first_start_and_saved_scores(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expiry: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, check: str, seconds: int
 ) -> None:
     runner = prepared(tmp_path, monkeypatch)
     started = datetime(2026, 1, 1, tzinfo=UTC)
+    boundary = started + timedelta(days=30, seconds=seconds)
     now = started
     runner.steps.clock = lambda: now
-    output = runner.guard.directory / "held-out.json"
     attempts = 0
 
     def body(driver: steps.Steps) -> dict[str, object]:
@@ -232,26 +234,35 @@ def test_time_limit_keeps_first_start_and_saved_scores(
             driver.payload["h2"] = {"alone": {"estimate": 0.1}}
             driver.save()
             raise ValueError("interrupted")
-        assert now - started == timedelta(days=30)
-        now += timedelta(seconds=1)
+        if check == "complete":
+            now = boundary
         return {"h2": {"prompted": {"estimate": 0.2}}}
 
     monkeypatch.setattr(steps.Steps, "held_out", body)
     with pytest.raises(ValueError, match="interrupted"):
         runner.execute("held-out")
-    assert json.loads(output.read_bytes())["payload"]["first_started"] == started.isoformat()
-    now += timedelta(days=30, seconds=int(expiry == "resume"))
+    if check == "resume":
+        now = boundary
     state = runner.execute("held-out")
-    assert state["status"] == "terminal"
     assert state["payload"]["first_started"] == started.isoformat()
-    assert state["payload"]["outcome"] == {
-        "H2": "no verdict",
-        "H3": "no verdict",
-        "reason": "TIME_LIMIT",
-    }
-    arm = "alone" if expiry == "resume" else "prompted"
-    assert state["payload"]["h2"][arm]["estimate"] == (0.1 if expiry == "resume" else 0.2)
-    assert attempts == (1 if expiry == "resume" else 2)
+    expires = seconds == 1
+    assert state["status"] == ("terminal" if expires else "completed")
+    if expires:
+        assert state["payload"]["outcome"] == {
+            "H2": "no verdict",
+            "H3": "no verdict",
+            "reason": "TIME_LIMIT",
+        }
+    else:
+        assert "outcome" not in state["payload"]
+    if expires and check == "resume":
+        assert attempts == 1
+        assert state["payload"]["h2"]["alone"]["estimate"] == 0.1
+    else:
+        assert attempts == 2
+        assert state["payload"]["h2"]["prompted"]["estimate"] == 0.2
+    with runner.guard.lock():
+        runner.guard.before("report")
 
 
 def test_ensemble_is_indexed_by_simulated_group_number() -> None:
@@ -849,7 +860,7 @@ def test_held_out_comparisons_match_registered_values(
                 coded["alone"].probabilities.tolist(),
                 strict=True,
             )
-            if groups[i].cell == cell
+            if groups[int(i)].cell == cell
         ]
         assert payload["game_left_out"][cell] == pytest.approx(
             {
@@ -953,3 +964,84 @@ def test_guarded_log_must_replay_into_its_own_slot(
     assert result["payload"]["h2"]["prompted"]["estimate"] == 0
     assert set(result["payload"]["h3"]) == {"prompted"}
     assert set(result["payload"]["coverage"]) == {"zoon", "prompted"}
+
+
+@pytest.mark.parametrize(
+    "stop",
+    [clients.StopReason.WITHDRAWN, clients.StopReason.VERSION, clients.StopReason.CAP],
+)
+def test_held_out_early_decision_stop_keeps_saved_scores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: clients.StopReason
+) -> None:
+    runner = prepared(tmp_path, monkeypatch)
+    groups = small_groups()
+    monkeypatch.setattr(held_out, "read_groups", Mock(return_value=groups))
+    monkeypatch.setattr(
+        held_out, "against_chance", Mock(return_value={"real": [0.1], "chance": [0.2]})
+    )
+    monkeypatch.setattr(
+        simulation, "read_recalibration", Mock(return_value=prompted.Recalibration())
+    )
+    built = {
+        cell: np.tile(compare.summaries(((0,) * game.size,) * 20, game), (100, 1))
+        for cell, game in GAMES.items()
+    }
+    monkeypatch.setattr(held_out, "band_ensembles", Mock(return_value=dict.fromkeys(BANDS, built)))
+    interval = score.h3_interval
+
+    def ensemble_scores(
+        groups: Sequence[data.Group], arms: Mapping[str, Mapping[str, Floats]]
+    ) -> dict[str, score.Interval]:
+        return interval(groups, arms, SMALL_REPLICATES)
+
+    monkeypatch.setattr(score, "h3_interval", ensemble_scores)
+    driver = runner.steps
+    score_keys = {
+        "h2",
+        "h3",
+        "summaries",
+        "coverage",
+        "game_left_out",
+        "below_floor",
+        "h2_rescored",
+        "against_chance",
+    }
+    saved: dict[str, Any] = {}
+
+    class Replies(clients.StubClient):
+        def ask(self, request: clients.Request) -> clients.Response:
+            if saved:
+                pytest.fail("a request followed the terminal stop")
+            state = runner.guard.state("held-out")
+            assert state is not None and state["status"] == "running"
+            assert score_keys <= state["payload"].keys()
+            saved.update((key, state["payload"][key]) for key in score_keys)
+            assert set(saved["h2"]) == {"alone"}
+            assert set(saved["h3"]) == {"alone", "prompted"}
+            if stop == clients.StopReason.WITHDRAWN:
+                raise clients.TerminalStop(stop)
+            reply = super().ask(request)
+            if stop == clients.StopReason.VERSION:
+                return replace(reply, version="different-version")
+            return replace(reply, input_tokens=10**9)
+
+    driver.client = Replies("decision")
+    result = runner.execute("held-out")
+    assert result["status"] == "terminal"
+    assert result["reason"] == stop.value
+    assert result["payload"]["outcome"] == {
+        "H2": "no verdict",
+        "H3": "no verdict",
+        "reason": stop.name,
+    }
+    assert saved.keys() == score_keys
+    assert {key: result["payload"][key] for key in score_keys} == saved
+    with runner.guard.lock():
+        runner.guard.before("report")
+
+
+def test_steps_refuses_end_chat_for_held_out(tmp_path: Path) -> None:
+    runner = run.Run(tmp_path, client=clients.StubClient("decision"))
+    with pytest.raises(clients.GuardRefusal, match="accepted only for closed-loop or recall"):
+        runner.steps.execute("held-out", end_chat="operator ended the arm")
+    assert not runner.guard.directory.exists()
