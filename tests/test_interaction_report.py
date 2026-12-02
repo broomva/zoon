@@ -1,7 +1,9 @@
 """The guarded report consumes saved state without calling either service."""
 
+import json
 import shutil
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -9,6 +11,7 @@ from unittest.mock import Mock
 import pytest
 
 from tests.interaction_run_support import commit, git, repository
+from tests.test_interaction_seal import sealed_repository
 from zoon.interaction import (
     budget,
     chat,
@@ -597,14 +600,96 @@ def test_chat_replay_cannot_change_the_gating_comparisons_or_verdicts(
 
 
 def test_terminal_before_recall_labels_chat_not_run(runner: run.Run) -> None:
-    prior: dict[str, Any] = {
-        "status": "unusable",
-        "cause": "CAP",
+    ending = {
+        "cause": "OPERATOR",
+        "step": "closed-loop",
+        "reason": "Service unavailable",
+        "failure_class": "transport",
+        "failure_stage": "generation",
+        "last_status": 503,
+        "chat_request_failures": 2,
         "answered_decisions": 3,
-        "endings": [],
+    }
+    prior = {
+        "status": "unusable",
+        "cause": "OPERATOR",
+        "answered_decisions": 3,
+        "endings": [ending],
     }
     save_prior(runner, terminal="recall", payloads={"closed-loop": {"chat": prior}})
     runner.execute("report")
     text = (runner.guard.root / report.RESULT_PATH).read_text()
     assert "## Chat arm\n\n- Status: not run\n" in text
-    assert table_rows(text, "Saved chat records") == [["closed-loop", "unusable", "CAP", "3", "[]"]]
+    row = table_rows(text, "Saved chat records")
+    assert len(row) == 1
+    assert row[0][:-1] == ["closed-loop", "unusable", "OPERATOR", "3"]
+    assert json.loads(row[0][-1]) == [ending]
+
+
+def test_all_five_steps_write_the_same_report_from_synthetic_seals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, _ = sealed_repository(tmp_path, monkeypatch)
+    (root / ".gitignore").write_bytes((data.REPO / ".gitignore").read_bytes())
+    commit(root, "Register report checkout")
+    git(root, "tag", "-f", guard.TAG)
+    # Retain the registered calculations while shortening the synthetic ensemble.
+    monkeypatch.setattr(score, "SIMULATED_GROUPS", 4)
+    monkeypatch.setattr(score, "HALF_ENSEMBLE", 2)
+    monkeypatch.setattr(score, "h2_interval", partial(score.h2_interval, resamples=24))
+    monkeypatch.setattr(score, "h3_interval", partial(score.h3_interval, resamples=24))
+    runner = run.Run(
+        root,
+        client=clients.StubClient("decision"),
+        chat_client=chat.StubClient(),
+        simulation_groups=4,
+    )
+    states = [runner.execute(step) for step in guard.ORDER[:-1]]
+    assert all(state["status"] == "completed" for state in states)
+    held = states[-1]["payload"]
+    assert set(held["h2"]) == set(held["h3"]) == {"alone", "prompted"}
+    assert held["chat_comparison"] is not None
+    monkeypatch.setattr(run, "Run", Mock(return_value=runner))
+    assert run.main(["report"]) == 0, capsys.readouterr().err
+    path = root / report.RESULT_PATH
+    raw = path.read_bytes()
+    text = raw.decode()
+    assert run.main(["report"]) == 0
+    assert path.read_bytes() == raw
+    assert str(tmp_path) not in text
+    assert "- Status: usable\n" in text
+    assert f"- H2: {held['outcome']['H2']}\n- H3: {held['outcome']['H3']}\n" in text
+    for name, passed in (
+        ("Zero others' weight preserves bands and points", "passed"),
+        ("Replacing peers' play preserves closed-channel probabilities", "passed"),
+    ):
+        assert f"- {name}: {passed}\n" in text
+    calibration = states[0]["payload"]
+    result = table_rows(text, "Recalibration")
+    assert [float(row[-1]) for row in result] == calibration["recalibration"]
+    expected: list[list[str]] = []
+    for hypothesis in ("h2", "h3"):
+        for arm, row in sorted(held[hypothesis].items()):
+            expected.append(
+                [
+                    hypothesis.upper(),
+                    arm,
+                    str(row["estimate"]),
+                    str(row["lower"]),
+                    str(row["upper"]),
+                    str(row["threshold"]),
+                    "yes" if row["estimate_passes"] else "no",
+                    "yes" if row["lower_passes"] else "no",
+                    row["verdict"],
+                ]
+            )
+    assert table_rows(text, "Gating comparisons") == expected
+    closed = states[1]["payload"]
+    logs = closed["digests"] | closed["chat_logs"]
+    assert table_rows(text, "Game log digests") == [
+        ["closed-loop", name, value] for name, value in sorted(logs.items())
+    ]
+    for name in closed["digests"]:
+        assert f"- game log {name}: passed\n" in text
+    for name in closed["simulations"]["prompted"]:
+        assert f"- prompted transcript {name}: passed\n" in text

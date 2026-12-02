@@ -87,7 +87,7 @@ class Run:
         if end_chat is not None:
             raise clients.GuardRefusal("ending chat is accepted only for closed-loop or recall")
         if step == "report":
-            return self.steps.report(repair)
+            return self.steps.publish_report(repair)
         if step != "calibrate":
             raise clients.GuardRefusal("unknown or unimplemented step")
         with self.guard.lock():

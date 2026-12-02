@@ -68,19 +68,19 @@ PINNED = (
         "ing today | Generated service-answer outcomes |"
     ),
     (
-        "The run module dispatches calibration, closed-loop, recall and held-out today. "
+        "The run module dispatches calibration, closed-loop, recall, held-out and report today. "
         "The existing spending script\n"
         "`src/zoon/interaction/budget.py` produces both bounds. The second sealing step,\n"
-        "scoring and intervals, run guards, step state, calibration, closed-loop, recall "
-        "and held-out\nare implemented. The report remains open work. "
+        "scoring and intervals, run guards, step state, calibration, closed-loop, recall, "
+        "held-out and report\nare implemented. "
         "A material-regeneration test must compare registered instructions,\n"
         "fixtures and the amount table with their committed bytes; the fit test uses the\n"
         "probability tolerance above."
     ),
     (
         "Merge the registration, analysis code and registered materials, then create"
-        " the\ntag as specified above. Calibration, closed-loop, recall and held-out "
-        "are implemented today. The report remains a requirement.\nRun them in this order:"
+        " the\ntag as specified above. Calibration, closed-loop, recall, held-out and "
+        "report are implemented today.\nRun them in this order:"
     ),
     (
         "The transcript cannot show a withdrawal or an operator ending; the run\nstep"

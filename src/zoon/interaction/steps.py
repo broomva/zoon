@@ -293,52 +293,24 @@ class Steps:
                     raise clients.StepFailure("could not persist decision transcript") from None
                 raise
 
-    def report(self, repair: str | None) -> dict[str, Any]:
+    def publish_report(self, repair: str | None) -> dict[str, Any]:
         with self.guard.lock():
             self.guard.before("report", repair)
             states = [state for name in ORDER[:-1] if (state := self.guard.state(name))]
-            outcome = report.verdicts(states)
             replay = self.replay_bands()
-            failures = sorted(check for check, status in replay.items() if status == "failed")
-            if failures and "reason" not in outcome:
-                outcome.update({"H3": "no verdict", "H3 replay": ", ".join(failures)})
+            outcome = report.verdicts(states, replay)
             directory = self.guard.root / "interaction"
             manifest = directory / "data-manifest.json"
             laws = registered.read_fitted(directory / "fitted.json", manifest)
             amounts = registered.read_amounts(directory / "amounts.json", manifest)
-            chat_status = report.chat_status(states)
-            if chat_status["status"] == "usable":
-                try:
-                    self.replay_chat(states)
-                except (
-                    chat.Unusable,
-                    chat.GuardRefusal,
-                    chat.Interruption,
-                    ValueError,
-                    LookupError,
-                    TypeError,
-                ):
-                    chat_status = {"status": "unusable", "cause": chat.Cause.REPLAY.name}
-            old = self.guard.state("report")
-            repairs = self.guard.repairs
-            if old:
-                repair_count = next(
-                    (r["number"] for r in repairs if r["digest"] == old["repair"]), 0
-                )
-                repairs = repairs[:repair_count]
-            record = report.Record(
-                self.guard.registered_commit,
-                old["commit"] if old else self.guard.commit,
-                old["differences"] if old else self.guard.differences,
-                repairs,
-            )
+            chat_status = self.report_chat_status(states)
             raw = report.render(
                 outcome,
                 replay,
                 report.null_checks(laws["zoon"], amounts),
                 states,
                 {arm: law.candidate.count for arm, law in laws.items()},
-                record,
+                self.report_record(),
                 chat_status,
             )
             chat.protect(raw.decode())
@@ -351,6 +323,38 @@ class Steps:
             path = self.guard.root / report.RESULT_PATH
             self.write_report(path, raw)
             return result
+
+    def report_record(self) -> report.Record:
+        old = self.guard.state("report")
+        repairs = self.guard.repairs
+        if old:
+            # Publication itself can change HEAD. Preserve the first report's provenance.
+            repairs = repairs[
+                : next((r["number"] for r in repairs if r["digest"] == old["repair"]), 0)
+            ]
+        return report.Record(
+            self.guard.registered_commit,
+            old["commit"] if old else self.guard.commit,
+            old["differences"] if old else self.guard.differences,
+            repairs,
+        )
+
+    def report_chat_status(self, states: list[dict[str, Any]]) -> dict[str, str | None]:
+        status = report.chat_status(states)
+        if status["status"] != "usable":
+            return status
+        try:
+            self.replay_chat(states)
+        except (
+            chat.Unusable,
+            chat.GuardRefusal,
+            chat.Interruption,
+            ValueError,
+            LookupError,
+            TypeError,
+        ):
+            return {"status": "unusable", "cause": chat.Cause.REPLAY.name}
+        return status
 
     def replay_bands(self) -> dict[str, str]:
         closed = self.guard.state("closed-loop")

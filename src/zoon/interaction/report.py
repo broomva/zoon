@@ -16,12 +16,18 @@ from zoon.pilot import clients, prices
 RESULT_PATH = "docs/interaction/result.md"
 
 
-def verdicts(states: Sequence[dict[str, Any]]) -> dict[str, str]:
+def verdicts(
+    states: Sequence[dict[str, Any]], replay: Mapping[str, str] | None = None
+) -> dict[str, str]:
     for state in states:
         if state["status"] == "terminal":
             return {**state["payload"]["outcome"], "reason": state["reason"]}
     held = payload_for(states, "held-out")
-    return dict(held.get("outcome", {"H2": "no verdict", "H3": "no verdict"}))
+    outcome = dict(held.get("outcome", {"H2": "no verdict", "H3": "no verdict"}))
+    failures = sorted(check for check, status in (replay or {}).items() if status == "failed")
+    if failures:
+        outcome.update({"H3": "no verdict", "H3 replay": ", ".join(failures)})
+    return outcome
 
 
 def render_verdicts(outcome: Mapping[str, str]) -> list[str]:

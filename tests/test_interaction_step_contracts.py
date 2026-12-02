@@ -137,18 +137,11 @@ def test_available_step_modules_and_remaining_work_are_explicit() -> None:
     registration = (root / "interaction/registration.md").read_text()
     normal = " ".join(registration.split())
     assert (
-        "Calibration, closed-loop, recall and held-out are implemented today. "
-        "The report remains a requirement."
+        "Calibration, closed-loop, recall, held-out and report are implemented today."
     ) in normal
-    assert (
-        "calibration, closed-loop, recall and held-out are implemented. "
-        "The report remains open work."
-    ) in normal
-    assert (
-        "- The report, including the path marked as added above, and the required checks."
-        in registration
-    )
-    for name in ("steps.py", "simulation.py"):
+    assert ("calibration, closed-loop, recall, held-out and report are implemented.") in normal
+    assert "- Run the required checks." in registration
+    for name in ("steps.py", "simulation.py", "report.py"):
         assert f"| `src/zoon/interaction/{name}` | Existing today |" in registration
         assert (root / "src/zoon/interaction" / name).is_file()
 
@@ -259,8 +252,8 @@ def test_registration_resume_order_retries_and_files() -> None:
             "client, transcript, replay and recall |"
         ),
         (
-            "| `docs/interaction/result.md` | Added by the analysis code | The "
-            "report, outside the registered directory |"
+            "| `docs/interaction/result.md` | Added by the analysis code | Written by "
+            "`run report` outside the registered directory |"
         ),
         ("| `interaction/chat-requests/` | Existing today | Committed chat request fixtures |"),
         (
