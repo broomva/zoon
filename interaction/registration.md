@@ -179,6 +179,8 @@ If `held-out` has not completed within 30 days of its first start, both
 hypotheses receive no verdict and the report publishes every score already
 computed. Before `held-out` starts, an interruption has no time limit: no
 held-out group has been read.
+The first start is the time recorded by the first successful save of the
+`held-out` step, and that time is kept on resume. Time is measured by the machine's UTC clock.
 
 Recall questions with no recorded answer are sent unless the model is withdrawn,
 an ending is already saved in recall, its first reported version is invalid,

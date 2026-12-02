@@ -1,6 +1,8 @@
 """Guarded simulation and recognition steps, with durable chat-only endings."""
 
+from collections.abc import Callable
 from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -43,11 +45,13 @@ class Steps:
         decision_cap: Decimal | None = None,
         chat_client: chat.Client | None = None,
         groups: int = score.SIMULATED_GROUPS,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.guard, self.client = guard, client
         self.decision_cap = budget.DECISION_CAP if decision_cap is None else decision_cap
         self.chat_cap = budget.chat_cap()
         self.chat_client = chat_client
+        self.clock = clock or (lambda: datetime.now(UTC))
         if type(groups) is not int or not 1 <= groups <= score.SIMULATED_GROUPS:
             raise ValueError("simulation group count is outside the registered ensemble")
         if guard.mode == "live" and groups != score.SIMULATED_GROUPS:
@@ -126,9 +130,14 @@ class Steps:
         self.payload["chat"] = self.chat_record()
         transcript = self.session.transcript if self.session else self.transcript()
         self.payload["recall"] = [asdict(reply) for reply in chat.read_recall(transcript)]
-        return self.guard.save(
-            self.step, self.payload, families=("decision", "chat"), status=status, reason=reason
+        payload = self.payload
+        if self.step == "held-out" and "first_started" not in payload:
+            payload = {**payload, "first_started": self.clock().astimezone(UTC).isoformat()}
+        result = self.guard.save(
+            self.step, payload, families=("decision", "chat"), status=status, reason=reason
         )
+        self.payload = payload
+        return result
 
     def open_chat(self) -> chat.Session:
         transcript = self.transcript(read_only=False)
@@ -202,10 +211,14 @@ class Steps:
                     )
                 self.save()
                 if session is None:
+                    if self.time_limit_reached():
+                        return self.terminal(Outcome.TIME_LIMIT)
                     result = self.held_out()
                     if isinstance(result, Outcome):
                         return self.terminal(result)
                     self.payload.update(result)
+                    if self.time_limit_reached():
+                        return self.terminal(Outcome.TIME_LIMIT)
                 else:
                     (self.closed_loop if step == "closed-loop" else self.recall)(session, end_chat)
                 return self.save("completed")
@@ -249,6 +262,10 @@ class Steps:
                 if isinstance(error, decisions.StorageFault):
                     raise clients.StepFailure("could not persist decision transcript") from None
                 raise
+
+    def time_limit_reached(self) -> bool:
+        first_started = datetime.fromisoformat(self.payload["first_started"])
+        return self.clock() - first_started > timedelta(days=30)
 
     def terminal(self, outcome: Outcome) -> dict[str, Any]:
         self.payload["outcome"] = {"H2": "no verdict", "H3": "no verdict", "reason": outcome.name}

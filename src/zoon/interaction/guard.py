@@ -103,6 +103,7 @@ class Outcome(Enum):
     CAP = "decision model spending cap reached"
     FIT = "prompted.fit raised on the recorded recalibration answers"
     RECORDS = "held-out groups are unreadable or differ from the pinned split"
+    TIME_LIMIT = "held-out exceeded 30 days from its first start"
 
 
 def require_terminal(payload: dict[str, Any], reason: str) -> None:

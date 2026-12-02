@@ -4,7 +4,8 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, NoReturn
@@ -34,6 +35,7 @@ class Run:
         cap: Decimal | None = None,
         chat_client: chat.Client | None = None,
         simulation_groups: int = score.SIMULATED_GROUPS,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.guard = Guard(root, stub=stub, storage=storage)
         self.guard.register_transcripts("decision")
@@ -45,6 +47,7 @@ class Run:
             decision_cap=cap,
             chat_client=chat_client,
             groups=simulation_groups,
+            clock=clock,
         )
         self.session: decisions.Session | None = None
         self.payload: dict[str, Any] = {}

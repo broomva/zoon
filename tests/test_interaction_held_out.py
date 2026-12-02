@@ -1,6 +1,7 @@
 """Guarded scoring with synthetic sources and injected decision replies."""
 
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -161,3 +162,43 @@ def test_open_loop_reuses_closed_loop_answers_in_coded_order(tmp_path: Path) -> 
                 np.testing.assert_allclose(
                     actual.probabilities[4 * i + 2 * (r - 1) + seat], expected
                 )
+
+
+@pytest.mark.parametrize("expiry", ["resume", "complete"])
+def test_time_limit_keeps_first_start_and_saved_scores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expiry: str
+) -> None:
+    runner = prepared(tmp_path, monkeypatch)
+    started = datetime(2026, 1, 1, tzinfo=UTC)
+    now = started
+    runner.steps.clock = lambda: now
+    output = runner.guard.directory / "held-out.json"
+    attempts = 0
+
+    def body(driver: steps.Steps) -> dict[str, object]:
+        nonlocal now, attempts
+        attempts += 1
+        if attempts == 1:
+            driver.payload["h2"] = {"alone": {"estimate": 0.1}}
+            driver.save()
+            raise ValueError("interrupted")
+        assert now - started == timedelta(days=30)
+        now += timedelta(seconds=1)
+        return {"h2": {"prompted": {"estimate": 0.2}}}
+
+    monkeypatch.setattr(steps.Steps, "held_out", body)
+    with pytest.raises(ValueError, match="interrupted"):
+        runner.execute("held-out")
+    assert json.loads(output.read_bytes())["payload"]["first_started"] == started.isoformat()
+    now += timedelta(days=30, seconds=int(expiry == "resume"))
+    state = runner.execute("held-out")
+    assert state["status"] == "terminal"
+    assert state["payload"]["first_started"] == started.isoformat()
+    assert state["payload"]["outcome"] == {
+        "H2": "no verdict",
+        "H3": "no verdict",
+        "reason": "TIME_LIMIT",
+    }
+    arm = "alone" if expiry == "resume" else "prompted"
+    assert state["payload"]["h2"][arm]["estimate"] == (0.1 if expiry == "resume" else 0.2)
+    assert attempts == (1 if expiry == "resume" else 2)
