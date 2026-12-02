@@ -1,12 +1,15 @@
 """Guarded simulation and recognition steps, with durable chat-only endings."""
 
+from collections.abc import Callable
 from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from zoon.interaction import budget, chat, decisions, score, simulation
+from zoon.interaction import budget, chat, data, decisions, held_out, score, simulation
 from zoon.interaction.guard import (
     Guard,
+    Outcome,
     StateReplacedError,
     checkpoint,
     digest,
@@ -42,11 +45,13 @@ class Steps:
         decision_cap: Decimal | None = None,
         chat_client: chat.Client | None = None,
         groups: int = score.SIMULATED_GROUPS,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.guard, self.client = guard, client
         self.decision_cap = budget.DECISION_CAP if decision_cap is None else decision_cap
         self.chat_cap = budget.chat_cap()
         self.chat_client = chat_client
+        self.clock = clock or (lambda: datetime.now(UTC))
         if type(groups) is not int or not 1 <= groups <= score.SIMULATED_GROUPS:
             raise ValueError("simulation group count is outside the registered ensemble")
         if guard.mode == "live" and groups != score.SIMULATED_GROUPS:
@@ -56,6 +61,7 @@ class Steps:
         self.step = ""
         self.ended = False
         self.previous_ending: dict[str, Any] | None = None
+        self.prior_chat: dict[str, Any] | None = None
         self.decision: decisions.Session | None = None
         self.session: chat.Session | None = None
         guard.register_transcripts("decision")
@@ -79,6 +85,15 @@ class Steps:
         return {"keys": selected, "digest": digest(encoded([entries[k] for k in selected]))}
 
     def chat_record(self) -> dict[str, Any]:
+        if self.prior_chat is not None:
+            endings = self.payload.get("chat_endings", [])
+            cause = self.prior_chat["cause"] or (endings[0]["cause"] if endings else None)
+            return {
+                **self.prior_chat,
+                "cause": cause,
+                "status": "unusable" if cause else self.prior_chat["status"],
+                "endings": self.prior_chat["endings"] + endings,
+            }
         transcript = self.session.transcript if self.session else self.transcript()
         raw = transcript.read_bytes()
         endings = self.payload.get("chat_endings", [])
@@ -123,11 +138,17 @@ class Steps:
                 transcript=checkpoint(transcript),
             )
         self.payload["chat"] = self.chat_record()
-        transcript = self.session.transcript if self.session else self.transcript()
-        self.payload["recall"] = [asdict(reply) for reply in chat.read_recall(transcript)]
-        return self.guard.save(
-            self.step, self.payload, families=("decision", "chat"), status=status, reason=reason
+        if self.step != "held-out":
+            transcript = self.session.transcript if self.session else self.transcript()
+            self.payload["recall"] = [asdict(reply) for reply in chat.read_recall(transcript)]
+        payload = self.payload
+        if self.step == "held-out" and "first_started" not in payload:
+            payload = {**payload, "first_started": self._utc_now().isoformat()}
+        result = self.guard.save(
+            self.step, payload, families=("decision", "chat"), status=status, reason=reason
         )
+        self.payload = payload
+        return result
 
     def open_chat(self) -> chat.Session:
         transcript = self.transcript(read_only=False)
@@ -147,8 +168,10 @@ class Steps:
     def execute(
         self, step: str, repair: str | None = None, end_chat: str | None = None
     ) -> dict[str, Any]:
-        if step not in ("closed-loop", "recall"):
+        if step not in ("closed-loop", "recall", "held-out"):
             raise clients.GuardRefusal("unknown or unimplemented step")
+        if step == "held-out" and end_chat is not None:
+            raise clients.GuardRefusal("ending chat is accepted only for closed-loop or recall")
         if end_chat is not None and not end_chat.strip():
             raise clients.GuardRefusal("ending chat requires a nonempty reason")
         operator_reason(end_chat)
@@ -179,6 +202,7 @@ class Steps:
             self.payload = old["payload"] if old else {}
             self.session = None
             self.decision = None
+            self.prior_chat = None
             session: chat.Session | None = None
             try:
                 self.decision = decisions.Session(
@@ -188,7 +212,10 @@ class Steps:
                     self.guard.identity,
                 )
                 self.guard.transcripts["decision"] = self.decision.transcript
-                session = self.open_chat()
+                if step == "held-out":
+                    self.prior_chat = self.guard.recall_chat_record()
+                else:
+                    session = self.open_chat()
                 if step == "recall":
                     prior = self.guard.state("closed-loop")
                     if prior is None:
@@ -197,7 +224,17 @@ class Steps:
                         "chat_endings", prior["payload"].get("chat_endings", []).copy()
                     )
                 self.save()
-                (self.closed_loop if step == "closed-loop" else self.recall)(session, end_chat)
+                if session is None:
+                    if self.time_limit_reached():
+                        return self.terminal(Outcome.TIME_LIMIT)
+                    result = self.held_out()
+                    if isinstance(result, Outcome):
+                        return self.terminal(result)
+                    self.payload.update(result)
+                    if self.time_limit_reached():
+                        return self.terminal(Outcome.TIME_LIMIT)
+                else:
+                    (self.closed_loop if step == "closed-loop" else self.recall)(session, end_chat)
                 return self.save("completed")
             except BaseException as error:
                 if (
@@ -239,6 +276,93 @@ class Steps:
                 if isinstance(error, decisions.StorageFault):
                     raise clients.StepFailure("could not persist decision transcript") from None
                 raise
+
+    def _utc_now(self) -> datetime:
+        return self.clock().astimezone(UTC)
+
+    def time_limit_reached(self) -> bool:
+        first_started = datetime.fromisoformat(self.payload["first_started"])
+        return self._utc_now() - first_started > timedelta(days=30)
+
+    def terminal(self, outcome: Outcome) -> dict[str, Any]:
+        self.payload["outcome"] = {"H2": "no verdict", "H3": "no verdict", "reason": outcome.name}
+        return self.save("terminal", outcome.value)
+
+    def held_out(self) -> dict[str, Any] | Outcome:
+        try:
+            groups = held_out.read_groups(self.guard)
+        except data.RecordFault:
+            return Outcome.RECORDS
+        coded = held_out.coded_scores(self.guard, groups)
+        alone = held_out.comparison(
+            held_out.h2_difference(groups, coded["zoon"], coded["alone"]), score.H2_THRESHOLD
+        )
+        self.payload["h2"] = {"alone": alone}
+        closed = self.guard.state("closed-loop")
+        if closed is None:
+            raise clients.GuardRefusal("completed simulation is required")
+        store = simulation.Store(self.guard, closed["payload"], self.save)
+        arms = held_out.band_ensembles(store, closed["payload"])
+        if self.prior_chat is None:
+            raise clients.GuardRefusal("completed recall is required")
+        if self.prior_chat["status"] == "usable" and self.previous_ending is None:
+            try:
+                arms["chat"] = held_out.chat_ensemble(
+                    self.transcript(),
+                    self.prior_chat["transcript"],
+                    closed["payload"].get("chat_logs", {}),
+                )
+            except (
+                chat.Unusable,
+                chat.GuardRefusal,
+                chat.Interruption,
+                ValueError,
+                LookupError,
+                TypeError,
+            ):
+                self.add_ending(chat.Cause.REPLAY.name)
+        h3, summaries, chat_comparison = held_out.h3_comparisons(groups, arms)
+        self.payload.update(h3=h3, summaries=summaries, chat_comparison=chat_comparison)
+        below_floor = {arm: values.raised_choices for arm, values in coded.items()}
+        alone_rescored = held_out.h2_difference(
+            groups,
+            coded["zoon"],
+            coded["alone"],
+            candidate_floor=score.RESCORING_FLOOR,
+            other_floor=score.RESCORING_FLOOR,
+        ).tolist()
+        self.payload.update(below_floor=below_floor, h2_rescored={"alone": alone_rescored})
+        self.payload["coverage"] = held_out.coverage(groups, arms)
+        self.payload["game_left_out"] = held_out.game_left_out(self.guard, groups, coded)
+        self.payload["against_chance"] = held_out.against_chance(groups)
+        self.save()
+        baseline = self.open_loop(groups, coded["zoon"])
+        prompted_comparison = held_out.comparison(
+            held_out.h2_difference(groups, coded["zoon"], baseline), score.H2_THRESHOLD
+        )
+        return {
+            "h2": {"alone": alone, "prompted": prompted_comparison},
+            "below_floor": {**below_floor, "prompted": baseline.raised_choices},
+            "h2_rescored": {
+                "alone": alone_rescored,
+                "prompted": held_out.h2_difference(
+                    groups, coded["zoon"], baseline, candidate_floor=score.RESCORING_FLOOR
+                ).tolist(),
+            },
+            "outcome": {
+                "H2": score.hypothesis_verdict(alone["verdict"], prompted_comparison["verdict"]),
+                "H3": score.hypothesis_verdict(
+                    h3["alone"]["verdict"] if "alone" in h3 else None,
+                    h3["prompted"]["verdict"] if "prompted" in h3 else None,
+                ),
+            },
+        }
+
+    def open_loop(self, groups: list[data.Group], observed: score.Decisions) -> score.Decisions:
+        if self.decision is None:
+            raise clients.GuardRefusal("a guarded decision session is required")
+        recalibration = simulation.read_recalibration(self.guard)
+        return held_out.prompted_scores(groups, observed, self.decision, recalibration)
 
     def closed_loop(self, session: chat.Session, end_chat: str | None) -> None:
         if self.decision is None:

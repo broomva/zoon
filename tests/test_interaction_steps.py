@@ -261,7 +261,7 @@ def test_registered_group_count_and_stub_only_test_sizes(tmp_path: Path) -> None
             run.Run(root, stub=True, simulation_groups=count)
 
 
-@pytest.mark.parametrize("step", ["calibrate", "held-out", "report"])
+@pytest.mark.parametrize("step", ["calibrate", "report"])
 def test_step_driver_refuses_other_commands_before_writing(tmp_path: Path, step: str) -> None:
     root = repository(tmp_path / "repo")
     runner = run.Run(root, stub=True)

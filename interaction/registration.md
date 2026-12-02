@@ -92,7 +92,7 @@ For both models, a request has at most 4 attempts, with pauses of 1, 2 and 4
 seconds between failed attempts, as in `src/zoon/pilot/clients.py`, function `retry`.
 The analysis code must use the same counts and pauses.
 
-A transport failure does not count toward the three attempts. An unusable
+A transport failure does not count toward the three unusable replies of the chat rule. An unusable
 reply is a recorded response whose text fails the reply rule, or is empty or
 blocked. Three unusable replies for one decision, the model's withdrawal, a
 version change, reaching the chat cap, a failed replay of a chat game, or a first
@@ -179,6 +179,8 @@ If `held-out` has not completed within 30 days of its first start, both
 hypotheses receive no verdict and the report publishes every score already
 computed. Before `held-out` starts, an interruption has no time limit: no
 held-out group has been read.
+The first start is the time recorded by the first successful save of the
+`held-out` step, and that time is kept on resume. Time is measured by the machine's UTC clock.
 
 Recall questions with no recorded answer are sent unless the model is withdrawn,
 an ending is already saved in recall, its first reported version is invalid,
@@ -481,8 +483,11 @@ In the closed loop, the simulated history is rendered by the same code. Identica
 requests are deduplicated by the canonical request before dispatch; the transcript
 answers each distinct request once, and its answer is used for every identical
 request. Apply the recalibration fitted on the 512 training decisions and let the kernel draw the band and points. The model has
-no memory beyond the supplied history. The coded arms fit all training groups;
-`prompted` fits only this recalibration subsample. Supervision is unequal.
+no memory beyond the supplied history.
+The open loop uses the same canonical request identity, so identical requests share one
+recorded answer, including requests already answered in `closed-loop`.
+The coded arms fit all training groups; `prompted` fits only this recalibration
+subsample. Supervision is unequal.
 
 ## Files that are part of this registration
 
@@ -507,7 +512,8 @@ lists the report's output path outside the registered inputs.
 | `src/zoon/interaction/power.py` | Existing today | Training power and coverage calculation |
 | `docs/interaction/power.md` | Existing today | Power assumptions and one recorded run |
 | `src/zoon/interaction/run.py` | Existing today | Calibration and step command dispatch |
-| `src/zoon/interaction/steps.py` | Existing today | Closed-loop, recall and operator chat endings |
+| `src/zoon/interaction/steps.py` | Existing today | Closed-loop, recall, held-out and operator chat endings |
+| `src/zoon/interaction/held_out.py` | Existing today | Guarded held-out inputs, scoring and diagnostics |
 | `src/zoon/interaction/simulation.py` | Existing today | Committed-arm simulation and game log persistence |
 | `src/zoon/interaction/guard.py` | Existing today | Run guards, repairs, state and lock |
 | `src/zoon/interaction/decisions.py` | Existing today | Budgeted decision calls and append-only records |
@@ -523,10 +529,10 @@ These paths do not exist today and are exempt from the existing-path check:
 
 - `docs/interaction/result.md`
 
-The run module dispatches calibration, closed-loop and recall today. The existing spending script
+The run module dispatches calibration, closed-loop, recall and held-out today. The existing spending script
 `src/zoon/interaction/budget.py` produces both bounds. The second sealing step,
-scoring and intervals, run guards, step state, calibration, closed-loop and recall are implemented; held-out and report remain
-open work. A material-regeneration test must compare registered instructions,
+scoring and intervals, run guards, step state, calibration, closed-loop, recall and held-out
+are implemented. The report remains open work. A material-regeneration test must compare registered instructions,
 fixtures and the amount table with their committed bytes; the fit test uses the
 probability tolerance above.
 
@@ -691,7 +697,7 @@ The current script's proposed ceiling and pilot cap do not fix this run's caps.
 ## Order of work
 
 Merge the registration, analysis code and registered materials, then create the
-tag as specified above. Calibration, closed-loop and recall are implemented today; held-out and report remain requirements.
+tag as specified above. Calibration, closed-loop, recall and held-out are implemented today. The report remains a requirement.
 Run them in this order:
 
 1. `python -m zoon.interaction.run calibrate`: make the recalibration calls and the
@@ -873,8 +879,7 @@ nothing and is not run closed loop.
 
 - **DONE:** the caps and chat bound are filled from the spending script's
   output with dated chat prices. Vertex price confirmation remains due at registration.
-- The held-out step and report, including the path marked as added above,
-  and the required checks.
+- The report, including the path marked as added above, and the required checks.
 - **DONE:** the format check of the chat request with the committed renderer;
   see [Calls made before registration](registration.md#calls-made-before-registration).
 - Replacement of the path test by tests that bind every constant and number in

@@ -4,9 +4,9 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from datetime import datetime
 from decimal import Decimal
-from enum import Enum
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -15,20 +15,13 @@ import numpy as np
 from zoon.interaction import budget, chat, data, decisions, measure, prompted, score, steps
 from zoon.interaction.guard import (
     Guard,
+    Outcome,
     StateReplacedError,
     checkpoint,
     digest,
     encoded,
 )
 from zoon.pilot import clients
-
-
-class Outcome(Enum):
-    WITHDRAWN = "decision model withdrawn"
-    VERSION = "decision model version changed"
-    CAP = "decision model spending cap reached"
-    FIT = "prompted.fit raised on the recorded recalibration answers"
-    RECORDS = "held-out groups are unreadable or differ from the pinned split"
 
 
 class Run:
@@ -42,6 +35,7 @@ class Run:
         cap: Decimal | None = None,
         chat_client: chat.Client | None = None,
         simulation_groups: int = score.SIMULATED_GROUPS,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.guard = Guard(root, stub=stub, storage=storage)
         self.guard.register_transcripts("decision")
@@ -53,6 +47,7 @@ class Run:
             decision_cap=cap,
             chat_client=chat_client,
             groups=simulation_groups,
+            clock=clock,
         )
         self.session: decisions.Session | None = None
         self.payload: dict[str, Any] = {}
@@ -84,7 +79,9 @@ class Run:
     def execute(
         self, step: str = "calibrate", *, repair: str | None = None, end_chat: str | None = None
     ) -> dict[str, Any]:
-        if step in ("closed-loop", "recall"):
+        if step == "held-out" and self.guard.mode == "stub":
+            raise clients.GuardRefusal("held-out is unavailable in stub mode")
+        if step in ("closed-loop", "recall", "held-out"):
             return self.steps.execute(step, repair, end_chat)
         if end_chat is not None:
             raise clients.GuardRefusal("ending chat is accepted only for closed-loop or recall")
@@ -243,7 +240,7 @@ class Parser(argparse.ArgumentParser):
 
 def main(arguments: Sequence[str] | None = None) -> int:
     parser = Parser(description=__doc__)
-    parser.add_argument("step", choices=("calibrate", "closed-loop", "recall"))
+    parser.add_argument("step", choices=("calibrate", "closed-loop", "recall", "held-out"))
     parser.add_argument("--stub", action="store_true")
     parser.add_argument("--end-chat", metavar="REASON", help="end chat if its request fails")
     parser.add_argument("--repair", help="reason for the committed repair snapshot")
@@ -254,6 +251,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
                 raise clients.GuardRefusal("--end-chat requires closed-loop or recall")
             if not args.end_chat.strip():
                 raise clients.GuardRefusal("ending chat requires a nonempty reason")
+        if args.step == "held-out" and args.stub:
+            raise clients.GuardRefusal("held-out is unavailable in stub mode")
         storage = os.environ.get("ZOON_INTERACTION_DATA")
         runner = Run(stub=args.stub, storage=Path(storage) if storage else None)
         state = runner.execute(
@@ -284,7 +283,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
             if args.step == "closed-loop":
                 logs = payload["digests"] | payload.get("chat_logs", {})
                 print(f"[simulation] logs = {len(logs)}")
-            else:
+            elif args.step == "recall":
                 print(f"[recall stopped by] {payload['stopped_by']}")
                 for reply in payload["recall"]:
                     response = reply["response"]

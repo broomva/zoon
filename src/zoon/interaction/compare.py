@@ -73,6 +73,12 @@ def crps(simulated: Floats, observed: float) -> float:
     return float(np.abs(ordered - observed).mean()) - pair_sum / (n * (n - 1))
 
 
+def coverage(observed: Floats, simulated: Floats) -> Floats:
+    """Indicate whether each defined observation lies inside the central 90%."""
+    low, high = np.percentile(simulated, [5, 95], axis=0)
+    return np.where(np.isfinite(observed), (low <= observed) & (observed <= high), np.nan)
+
+
 def combine(values: Floats) -> Floats:
     """Mean per defined summary first, then equal weight for the five summaries."""
     means = np.nanmean(values, axis=0)
@@ -146,12 +152,11 @@ def evaluate(
                 if folds[n] != fold or group.cell != cell:
                     continue
                 human = summaries(group.rounds, game)
+                covered[n] = coverage(human, simulated)
                 for j, observed in enumerate(human):
                     if not np.isfinite(observed):
                         continue
                     closed[n, j] = crps(simulated[:, j], float(observed))
-                    low, high = np.percentile(simulated[:, j], [5, 95])
-                    covered[n, j] = float(low <= observed <= high)
     return Evaluation(opened, closed, covered, person.fit(groups, candidate))
 
 

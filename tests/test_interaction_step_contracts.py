@@ -137,14 +137,16 @@ def test_available_step_modules_and_remaining_work_are_explicit() -> None:
     registration = (root / "interaction/registration.md").read_text()
     normal = " ".join(registration.split())
     assert (
-        "Calibration, closed-loop and recall "
-        "are implemented today; held-out and report remain requirements."
+        "Calibration, closed-loop, recall and held-out are implemented today. "
+        "The report remains a requirement."
     ) in normal
     assert (
-        "calibration, closed-loop and recall are implemented; held-out and report remain open work."
+        "calibration, closed-loop, recall and held-out are implemented. "
+        "The report remains open work."
     ) in normal
     assert (
-        "- The held-out step and report, including the path marked as added above," in registration
+        "- The report, including the path marked as added above, and the required checks."
+        in registration
     )
     for name in ("steps.py", "simulation.py"):
         assert f"| `src/zoon/interaction/{name}` | Existing today |" in registration
@@ -234,7 +236,11 @@ def test_registration_resume_order_retries_and_files() -> None:
         ),
         (
             "| `src/zoon/interaction/steps.py` | Existing today | "
-            "Closed-loop, recall and operator chat endings |"
+            "Closed-loop, recall, held-out and operator chat endings |"
+        ),
+        (
+            "| `src/zoon/interaction/held_out.py` | Existing today | "
+            "Guarded held-out inputs, scoring and diagnostics |"
         ),
         (
             "| `src/zoon/interaction/simulation.py` | Existing today | Committed-arm "
@@ -273,8 +279,8 @@ def test_registration_step_state_and_http_contracts() -> None:
     text = (NOTE.parents[2] / "interaction" / "registration.md").read_text()
     for passage in (
         (
-            "A transport failure does not count toward the three attempts. An "
-            "unusable\nreply is a recorded response whose text fails the reply "
+            "A transport failure does not count toward the three unusable replies of the chat "
+            "rule. An unusable\nreply is a recorded response whose text fails the reply "
             "rule, or is empty or\nblocked. Three unusable replies for one deci"
             "sion, the model's withdrawal, a\nversion change, reaching the chat"
             " cap, a failed replay of a chat game, or a first\nreported version"

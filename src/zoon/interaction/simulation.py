@@ -20,14 +20,25 @@ from zoon.pilot import clients
 CHAT_THREADS = 1
 
 
+def decision_request(view: kernel.View) -> decisions.Request:
+    request = prompted.request(view)
+    return digest(clients.canonical(request)), request
+
+
+def read_recalibration(guard: Guard) -> prompted.Recalibration:
+    calibration = guard.state("calibrate")
+    if calibration is None:
+        raise clients.GuardRefusal("completed calibration is required")
+    numbers = calibration["payload"]["recalibration"]
+    return prompted.Recalibration(numbers[0], tuple(numbers[1:]))
+
+
 class Prompted:
     def __init__(self, session: decisions.Session, recalibration: prompted.Recalibration) -> None:
         self.session, self.recalibration = session, recalibration
 
     def __call__(self, view: kernel.View) -> Floats:
-        request = prompted.request(view)
-        identifier = digest(clients.canonical(request))
-        response = self.session.ask_many([(identifier, request)])[0]
+        response = self.session.ask_many([decision_request(view)])[0]
         used = np.array([response.probabilities[a] for a in prompted.ANSWERS])
         score.finite(used)
         result = self.recalibration.apply(used)
@@ -78,11 +89,7 @@ class Store:
         manifest = directory / "data-manifest.json"
         laws = registered.read_fitted(directory / "fitted.json", manifest)
         amounts = registered.read_amounts(directory / "amounts.json", manifest)
-        calibration = self.guard.state("calibrate")
-        if calibration is None:
-            raise clients.GuardRefusal("completed calibration is required")
-        numbers = calibration["payload"]["recalibration"]
-        recalibration = prompted.Recalibration(numbers[0], tuple(numbers[1:]))
+        recalibration = read_recalibration(self.guard)
         for arm in ("zoon", "alone", "prompted"):
             if arm in self.payload["simulations"]:
                 continue
