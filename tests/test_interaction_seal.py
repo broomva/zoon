@@ -71,14 +71,19 @@ def sealed_repository(
     return root, intended
 
 
-def ready(gate: Guard, *, digests: bool = True) -> None:
-    log = gate.storage / "simulation.jsonl"
+def ready(gate: Guard, *, digests: bool = True, simulation_names: bool = False) -> None:
+    name = "closed-loop/zoon/2-FE/0.jsonl" if simulation_names else "simulation.jsonl"
+    log = gate.storage / name
+    log.parent.mkdir(parents=True, exist_ok=True)
     log.write_bytes(b"synthetic simulation\n")
     for step in guard.ORDER[:3]:
         gate.before(step)
         gate.save(
             step,
-            {"digests": {log.name: digest(log.read_bytes())}}
+            {
+                "digests": {name: digest(log.read_bytes())},
+                "simulations": {arm: [name] for arm in ("zoon", "alone", "prompted")},
+            }
             if step == "closed-loop" and digests
             else {},
             families=tuple(gate.transcripts),

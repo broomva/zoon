@@ -281,6 +281,13 @@ class Steps:
             held_out.h2_difference(groups, coded["zoon"], coded["alone"]), score.H2_THRESHOLD
         )
         self.payload["h2"] = {"alone": alone}
+        closed = self.guard.state("closed-loop")
+        if closed is None:
+            raise clients.GuardRefusal("completed simulation is required")
+        store = simulation.Store(self.guard, closed["payload"], self.save)
+        arms = held_out.band_ensembles(store, closed["payload"])
+        h3, summaries = held_out.h3_comparisons(groups, arms) if arms else ({}, {})
+        self.payload.update(h3=h3, summaries=summaries)
         self.save()
         baseline = self.open_loop(groups, coded["zoon"])
         prompted_comparison = held_out.comparison(
@@ -290,7 +297,10 @@ class Steps:
             "h2": {"alone": alone, "prompted": prompted_comparison},
             "outcome": {
                 "H2": score.hypothesis_verdict(alone["verdict"], prompted_comparison["verdict"]),
-                "H3": "no verdict",
+                "H3": score.hypothesis_verdict(
+                    h3["alone"]["verdict"] if "alone" in h3 else None,
+                    h3["prompted"]["verdict"] if "prompted" in h3 else None,
+                ),
             },
         }
 

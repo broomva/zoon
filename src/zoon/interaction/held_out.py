@@ -1,11 +1,21 @@
 """Inputs and scoring for the guarded held-out step."""
 
-from collections.abc import Sequence
-from typing import TypedDict
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import PurePosixPath
+from typing import Any, TypedDict
 
 import numpy as np
 
-from zoon.interaction import data, decisions, prompted, registered, score, simulation
+from zoon.interaction import (
+    compare,
+    data,
+    decisions,
+    kernel,
+    prompted,
+    registered,
+    score,
+    simulation,
+)
 from zoon.interaction.games import GAMES
 from zoon.interaction.guard import Guard
 from zoon.interaction.measure import Floats
@@ -73,3 +83,61 @@ def prompted_scores(
     used = np.array([[reply.probabilities[a] for a in prompted.ANSWERS] for reply in responses])
     score.finite(used)
     return score.Decisions(observed.group, observed.chosen, recalibration.apply(used))
+
+
+class ReplayFault(ValueError):
+    """A guarded band log matched its digest but could not be replayed."""
+
+
+def ensemble(
+    names: Sequence[str], rebuild: Callable[[str, str, int], kernel.Run]
+) -> dict[str, Floats]:
+    rows: dict[str, dict[int, Floats]] = {cell: {} for cell in GAMES}
+    for name in names:
+        path = PurePosixPath(name)
+        cell, number = path.parent.name, int(path.stem)
+        if cell not in GAMES or number in rows[cell] or not 0 <= number < score.SIMULATED_GROUPS:
+            raise ValueError("invalid simulated group number or game")
+        run = rebuild(name, cell, number)
+        rows[cell][number] = compare.summaries(run.rounds, GAMES[cell])
+    result = {cell: np.array([values[n] for n in sorted(values)]) for cell, values in rows.items()}
+    score.validate_ensemble(result)
+    return result
+
+
+def band_ensembles(
+    store: simulation.Store, payload: dict[str, Any]
+) -> dict[str, dict[str, Floats]]:
+    def replay(name: str, cell: str, number: int) -> kernel.Run:
+        raw = store.read(name, payload["digests"][name])
+        try:
+            return kernel.replay(raw)
+        except (ValueError, LookupError, TypeError, ArithmeticError):
+            raise ReplayFault("guarded game log could not be replayed") from None
+
+    arms: dict[str, dict[str, Floats]] = {}
+    for arm in ("zoon", "alone", "prompted"):
+        try:
+            arms[arm] = ensemble(payload["simulations"][arm], replay)
+        except ReplayFault:
+            continue
+    return arms
+
+
+def h3_comparisons(
+    groups: Sequence[data.Group], arms: Mapping[str, Mapping[str, Floats]]
+) -> tuple[dict[str, Comparison], dict[str, dict[str, list[float]]]]:
+    if "zoon" not in arms:
+        return {}, {}
+    intervals = score.h3_interval(groups, arms)
+    comparisons: dict[str, Comparison] = {}
+    summaries: dict[str, dict[str, list[float]]] = {}
+    for arm, interval in intervals.items():
+        if arm == "zoon":
+            continue
+        composite, *rows = score.difference(interval, intervals["zoon"]).table()
+        comparisons[arm] = comparison(composite, score.H3_THRESHOLD)
+        summaries[arm] = {
+            name: row.tolist() for name, row in zip(compare.SUMMARIES, rows, strict=True)
+        }
+    return comparisons, summaries

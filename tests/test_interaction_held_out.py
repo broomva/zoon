@@ -10,10 +10,12 @@ import pytest
 from tests.test_interaction_seal import ready, sealed_repository
 from zoon.interaction import (
     budget,
+    compare,
     data,
     decisions,
     guard,
     held_out,
+    kernel,
     prompted,
     registered,
     run,
@@ -21,6 +23,7 @@ from zoon.interaction import (
     simulation,
     steps,
 )
+from zoon.interaction.games import GAMES
 from zoon.pilot import clients
 
 
@@ -28,7 +31,7 @@ def prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> run.Run:
     root, _ = sealed_repository(tmp_path, monkeypatch)
     runner = run.Run(root, client=clients.StubClient("decision"))
     with runner.guard.lock():
-        ready(runner.guard)
+        ready(runner.guard, simulation_names=True)
     return runner
 
 
@@ -202,3 +205,35 @@ def test_time_limit_keeps_first_start_and_saved_scores(
     arm = "alone" if expiry == "resume" else "prompted"
     assert state["payload"]["h2"][arm]["estimate"] == (0.1 if expiry == "resume" else 0.2)
     assert attempts == (1 if expiry == "resume" else 2)
+
+
+def test_ensemble_is_indexed_by_simulated_group_number() -> None:
+    names = sorted(f"{cell}/{n}.jsonl" for cell in GAMES for n in range(100))
+
+    def rebuild(name: str, cell: str, number: int) -> kernel.Run:
+        index = int(Path(name).stem)
+        cap = min(GAMES[cell].endowments)
+        return kernel.Run(((index % (cap + 1),) * GAMES[cell].size,) * 20, ())
+
+    result = held_out.ensemble(names, rebuild)
+    for cell, values in result.items():
+        expected = [rebuild(f"{cell}/{n}.jsonl", cell, n) for n in range(100)]
+        np.testing.assert_allclose(
+            values, [compare.summaries(game.rounds, GAMES[cell]) for game in expected]
+        )
+
+
+def test_digest_matching_unreplayable_log_preserves_h2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _ = sealed_repository(tmp_path, monkeypatch)
+    runner = run.Run(root, client=clients.StubClient("decision"))
+    with runner.guard.lock():
+        ready(runner.guard, simulation_names=True)
+    monkeypatch.setattr(steps.Steps, "open_loop", lambda self, groups, observed: observed)
+
+    result = runner.execute("held-out")
+    assert result["status"] == "completed"
+    assert result["payload"]["h2"]["prompted"]["estimate"] == 0
+    assert result["payload"]["outcome"] == {"H2": "failed", "H3": "no verdict"}
+    assert result["payload"]["h3"] == {}
