@@ -907,6 +907,10 @@ def test_held_out_comparison_includes_threshold_and_excludes_zero(threshold: flo
     assert at_zero["estimate_passes"] is True
     assert at_zero["lower_passes"] is False
     assert at_zero["verdict"] == "failed"
+    below = held_out.comparison(np.array([np.nextafter(threshold, 0.0), 0.001, 0.01]), threshold)
+    assert below["estimate_passes"] is False
+    assert below["lower_passes"] is True
+    assert below["verdict"] == "failed"
 
 
 @pytest.mark.parametrize("fault", ["game", "size", "number", "summary"])
