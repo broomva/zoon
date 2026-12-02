@@ -85,6 +85,8 @@ def ready(gate: Guard, *, digests: bool = True, simulation_names: bool = False) 
                 "simulations": {arm: [name] for arm in ("zoon", "alone", "prompted")},
             }
             if step == "closed-loop" and digests
+            else {"chat": {"status": "unusable", "cause": "WITHDRAWN", "endings": []}}
+            if step == "recall"
             else {},
             families=tuple(gate.transcripts),
             status="completed",

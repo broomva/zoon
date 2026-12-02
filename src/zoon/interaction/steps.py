@@ -61,6 +61,7 @@ class Steps:
         self.step = ""
         self.ended = False
         self.previous_ending: dict[str, Any] | None = None
+        self.prior_chat: dict[str, Any] | None = None
         self.decision: decisions.Session | None = None
         self.session: chat.Session | None = None
         guard.register_transcripts("decision")
@@ -84,6 +85,15 @@ class Steps:
         return {"keys": selected, "digest": digest(encoded([entries[k] for k in selected]))}
 
     def chat_record(self) -> dict[str, Any]:
+        if self.prior_chat is not None:
+            endings = self.payload.get("chat_endings", [])
+            cause = self.prior_chat["cause"] or (endings[0]["cause"] if endings else None)
+            return {
+                **self.prior_chat,
+                "cause": cause,
+                "status": "unusable" if cause else self.prior_chat["status"],
+                "endings": self.prior_chat["endings"] + endings,
+            }
         transcript = self.session.transcript if self.session else self.transcript()
         raw = transcript.read_bytes()
         endings = self.payload.get("chat_endings", [])
@@ -128,8 +138,9 @@ class Steps:
                 transcript=checkpoint(transcript),
             )
         self.payload["chat"] = self.chat_record()
-        transcript = self.session.transcript if self.session else self.transcript()
-        self.payload["recall"] = [asdict(reply) for reply in chat.read_recall(transcript)]
+        if self.step != "held-out":
+            transcript = self.session.transcript if self.session else self.transcript()
+            self.payload["recall"] = [asdict(reply) for reply in chat.read_recall(transcript)]
         payload = self.payload
         if self.step == "held-out" and "first_started" not in payload:
             payload = {**payload, "first_started": self.clock().astimezone(UTC).isoformat()}
@@ -191,6 +202,7 @@ class Steps:
             self.payload = old["payload"] if old else {}
             self.session = None
             self.decision = None
+            self.prior_chat = None
             session: chat.Session | None = None
             try:
                 self.decision = decisions.Session(
@@ -200,7 +212,9 @@ class Steps:
                     self.guard.identity,
                 )
                 self.guard.transcripts["decision"] = self.decision.transcript
-                if step != "held-out":
+                if step == "held-out":
+                    self.prior_chat = self.guard.recall_chat_record()
+                else:
                     session = self.open_chat()
                 if step == "recall":
                     prior = self.guard.state("closed-loop")
@@ -286,8 +300,26 @@ class Steps:
             raise clients.GuardRefusal("completed simulation is required")
         store = simulation.Store(self.guard, closed["payload"], self.save)
         arms = held_out.band_ensembles(store, closed["payload"])
-        h3, summaries = held_out.h3_comparisons(groups, arms) if arms else ({}, {})
-        self.payload.update(h3=h3, summaries=summaries)
+        if self.prior_chat is None:
+            raise clients.GuardRefusal("completed recall is required")
+        if self.prior_chat["status"] == "usable" and self.previous_ending is None:
+            try:
+                arms["chat"] = held_out.chat_ensemble(
+                    self.transcript(),
+                    self.prior_chat["transcript"],
+                    closed["payload"].get("chat_logs", {}),
+                )
+            except (
+                chat.Unusable,
+                chat.GuardRefusal,
+                chat.Interruption,
+                ValueError,
+                LookupError,
+                TypeError,
+            ):
+                self.add_ending(chat.Cause.REPLAY.name)
+        h3, summaries, chat_comparison = held_out.h3_comparisons(groups, arms)
+        self.payload.update(h3=h3, summaries=summaries, chat_comparison=chat_comparison)
         self.save()
         baseline = self.open_loop(groups, coded["zoon"])
         prompted_comparison = held_out.comparison(

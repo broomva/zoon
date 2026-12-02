@@ -273,8 +273,8 @@ def test_registration_step_state_and_http_contracts() -> None:
     text = (NOTE.parents[2] / "interaction" / "registration.md").read_text()
     for passage in (
         (
-            "A transport failure does not count toward the three attempts. An "
-            "unusable\nreply is a recorded response whose text fails the reply "
+            "A transport failure does not count toward the three unusable replies of the chat "
+            "rule. An unusable\nreply is a recorded response whose text fails the reply "
             "rule, or is empty or\nblocked. Three unusable replies for one deci"
             "sion, the model's withdrawal, a\nversion change, reaching the chat"
             " cap, a failed replay of a chat game, or a first\nreported version"

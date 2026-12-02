@@ -92,7 +92,7 @@ For both models, a request has at most 4 attempts, with pauses of 1, 2 and 4
 seconds between failed attempts, as in `src/zoon/pilot/clients.py`, function `retry`.
 The analysis code must use the same counts and pauses.
 
-A transport failure does not count toward the three attempts. An unusable
+A transport failure does not count toward the three unusable replies of the chat rule. An unusable
 reply is a recorded response whose text fails the reply rule, or is empty or
 blocked. Three unusable replies for one decision, the model's withdrawal, a
 version change, reaching the chat cap, a failed replay of a chat game, or a first

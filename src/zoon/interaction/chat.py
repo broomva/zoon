@@ -892,6 +892,29 @@ class _VerifiedTranscript:
     digest: str
 
 
+def rebuild(game: Game, group: str, verified: _VerifiedTranscript) -> kernel.Run:
+    """Reconstruct one game from the verified transcript without reading a log."""
+    if not isinstance(cast(object, verified), _VerifiedTranscript):
+        raise GuardRefusal("chat replay requires a verified transcript")
+    transcript = verified.transcript
+
+    def recorded(view: kernel.View, group: str) -> Choice:
+        text = request(view)
+        attempts: list[str] = []
+        for attempt in range(1, REPLY_ATTEMPTS + 1):
+            key = Identity(game.cell, group, len(view.history), view.seat, attempt)
+            entry = transcript.entries[key]
+            if entry.request_digest != digest(text):
+                raise GuardRefusal("chat transcript request differs from replay")
+            attempts.append(digest(entry.bytes.decode()))
+            value = points(entry.response.text, game.endowments[view.seat])
+            if value is not None:
+                return Choice(value, transcript.lines[key], attempts[-1], tuple(attempts))
+        raise Unusable(Cause.REPLIES)
+
+    return _play(game, group, transcript.identity, recorded)
+
+
 def replay(log: bytes, verified: _VerifiedTranscript, cap: Decimal | None = None) -> kernel.Run:
     """No client, no sampling: rebuild requests and ledger and require identical bytes."""
     from zoon.interaction.budget import chat_cap
@@ -906,25 +929,7 @@ def replay(log: bytes, verified: _VerifiedTranscript, cap: Decimal | None = None
         header = json.loads(log.splitlines()[0])
         if any(header.get(k) != v for k, v in asdict(transcript.identity).items()):
             raise GuardRefusal("chat log run identity differs")
-        game = GAMES[header["cell"]]
-
-        def recorded(view: kernel.View, group: str) -> Choice:
-            text = request(view)
-            attempts: list[str] = []
-            for attempt in range(1, REPLY_ATTEMPTS + 1):
-                key = Identity(game.cell, group, len(view.history), view.seat, attempt)
-                entry = transcript.entries[key]
-                if entry.request_digest != digest(text):
-                    raise GuardRefusal("chat transcript request differs from replay")
-                attempts.append(digest(entry.bytes.decode()))
-                value = points(entry.response.text, game.endowments[view.seat])
-                if value is not None:
-                    return Choice(
-                        value, transcript.lines[key], digest(entry.bytes.decode()), tuple(attempts)
-                    )
-            raise Unusable(Cause.REPLIES)
-
-        result = _play(game, header["group"], transcript.identity, recorded)
+        result = rebuild(GAMES[header["cell"]], header["group"], verified)
         if result.bytes != log:
             raise Unusable(Cause.REPLAY)
         return result

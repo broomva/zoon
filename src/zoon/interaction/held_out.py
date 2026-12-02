@@ -7,6 +7,7 @@ from typing import Any, TypedDict
 import numpy as np
 
 from zoon.interaction import (
+    chat,
     compare,
     data,
     decisions,
@@ -17,7 +18,7 @@ from zoon.interaction import (
     simulation,
 )
 from zoon.interaction.games import GAMES
-from zoon.interaction.guard import Guard
+from zoon.interaction.guard import Guard, digest
 from zoon.interaction.measure import Floats
 
 
@@ -124,20 +125,41 @@ def band_ensembles(
     return arms
 
 
+def chat_ensemble(
+    transcript: chat.Transcript, record: Mapping[str, Any], logs: Mapping[str, str]
+) -> dict[str, Floats]:
+    verified = chat.replay_transcript(transcript, record["digest"])
+    if len(transcript.entries) + 1 != record["lines"]:
+        raise chat.Unusable(chat.Cause.REPLAY)
+
+    def rebuild(name: str, cell: str, number: int) -> kernel.Run:
+        group = f"{score.SIMULATION_PREFIX}|{cell}|{number}"
+        run = chat.rebuild(GAMES[cell], group, verified)
+        if digest(run.bytes) != logs[name]:
+            raise chat.Unusable(chat.Cause.REPLAY)
+        return run
+
+    return ensemble(tuple(logs), rebuild)
+
+
 def h3_comparisons(
     groups: Sequence[data.Group], arms: Mapping[str, Mapping[str, Floats]]
-) -> tuple[dict[str, Comparison], dict[str, dict[str, list[float]]]]:
+) -> tuple[dict[str, Comparison], dict[str, dict[str, list[float]]], list[float] | None]:
     if "zoon" not in arms:
-        return {}, {}
+        return {}, {}, None
     intervals = score.h3_interval(groups, arms)
     comparisons: dict[str, Comparison] = {}
     summaries: dict[str, dict[str, list[float]]] = {}
+    chat_comparison: list[float] | None = None
     for arm, interval in intervals.items():
         if arm == "zoon":
             continue
         composite, *rows = score.difference(interval, intervals["zoon"]).table()
-        comparisons[arm] = comparison(composite, score.H3_THRESHOLD)
+        if arm == "chat":
+            chat_comparison = composite.tolist()
+        else:
+            comparisons[arm] = comparison(composite, score.H3_THRESHOLD)
         summaries[arm] = {
             name: row.tolist() for name, row in zip(compare.SUMMARIES, rows, strict=True)
         }
-    return comparisons, summaries
+    return comparisons, summaries, chat_comparison

@@ -1,8 +1,10 @@
 """Guarded scoring with synthetic sources and injected decision replies."""
 
 import json
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -10,6 +12,7 @@ import pytest
 from tests.test_interaction_seal import ready, sealed_repository
 from zoon.interaction import (
     budget,
+    chat,
     compare,
     data,
     decisions,
@@ -24,7 +27,14 @@ from zoon.interaction import (
     steps,
 )
 from zoon.interaction.games import GAMES
+from zoon.interaction.measure import Floats
 from zoon.pilot import clients
+
+
+def observed_scores(
+    driver: steps.Steps, groups: list[data.Group], observed: score.Decisions
+) -> score.Decisions:
+    return observed
 
 
 def prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> run.Run:
@@ -48,7 +58,11 @@ def test_dispatch_uses_the_guard_and_failure_handler(
         raise ValueError("synthetic failure")
 
     monkeypatch.setattr(steps.Steps, "held_out", fail)
-    monkeypatch.setattr(run, "Run", lambda **kwargs: runner)
+
+    def construct(**kwargs: object) -> run.Run:
+        return runner
+
+    monkeypatch.setattr(run, "Run", construct)
     assert run.main(["held-out"]) == 1
     assert capsys.readouterr().err == "ValueError: synthetic failure\n"
     path = runner.guard.directory / "held-out.json"
@@ -56,7 +70,10 @@ def test_dispatch_uses_the_guard_and_failure_handler(
     assert state["status"] == "interrupted"
     assert state["payload"]["diagnostic"] == 7
 
-    monkeypatch.setattr(steps.Steps, "held_out", lambda self: {"diagnostic": 8})
+    def complete(driver: steps.Steps) -> dict[str, int]:
+        return {"diagnostic": 8}
+
+    monkeypatch.setattr(steps.Steps, "held_out", complete)
     assert run.main(["held-out"]) == 0
     assert "held-out = completed" in capsys.readouterr().out
     assert json.loads(path.read_bytes())["payload"]["diagnostic"] == 8
@@ -230,10 +247,112 @@ def test_digest_matching_unreplayable_log_preserves_h2(
     runner = run.Run(root, client=clients.StubClient("decision"))
     with runner.guard.lock():
         ready(runner.guard, simulation_names=True)
-    monkeypatch.setattr(steps.Steps, "open_loop", lambda self, groups, observed: observed)
+    monkeypatch.setattr(steps.Steps, "open_loop", observed_scores)
 
     result = runner.execute("held-out")
     assert result["status"] == "completed"
     assert result["payload"]["h2"]["prompted"]["estimate"] == 0
     assert result["payload"]["outcome"] == {"H2": "failed", "H3": "no verdict"}
     assert result["payload"]["h3"] == {}
+
+
+def test_chat_game_rebuild_uses_verified_transcript_and_saved_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game = GAMES["2-FE"]
+    transcript = chat.Transcript(tmp_path, chat.RunIdentity("a" * 40, "live"), read_only=False)
+    session = chat.Session(transcript, chat.StubClient())
+    log = chat.play(game, session, "registered|2-FE|0")
+    name = "closed-loop/chat/2-FE/0.jsonl"
+    record = {"digest": transcript.digest(), "lines": len(transcript.entries) + 1}
+
+    def select_game(
+        names: tuple[str, ...], rebuild: Callable[[str, str, int], kernel.Run]
+    ) -> dict[str, Floats]:
+        assert names == (name,)
+        rebuilt = rebuild(name, "2-FE", 0)
+        assert rebuilt.bytes == log.bytes
+        return {game.cell: compare.summaries(rebuilt.rounds, game)}
+
+    monkeypatch.setattr(held_out, "ensemble", select_game)
+    assert game.cell in held_out.chat_ensemble(transcript, record, {name: guard.digest(log.bytes)})
+    with pytest.raises(chat.Unusable, match="failed replay"):
+        held_out.chat_ensemble(transcript, record, {name: "0" * 64})
+    with pytest.raises(chat.Unusable, match="failed replay"):
+        held_out.chat_ensemble(
+            transcript, {**record, "digest": "0" * 64}, {name: guard.digest(log.bytes)}
+        )
+
+
+def test_chat_ending_does_not_change_either_hypothesis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = prepared(tmp_path, monkeypatch)
+    observations: list[str] = []
+    values = {
+        cell: np.tile(compare.summaries(((0,) * game.size,) * 20, game), (100, 1))
+        for cell, game in GAMES.items()
+    }
+
+    def read_chat(gate: guard.Guard) -> dict[str, object]:
+        cause = "REPLIES" if mode == "unusable" else None
+        return {
+            "status": "unusable" if cause else "usable",
+            "cause": cause,
+            "endings": [],
+            "transcript": {},
+        }
+
+    def rebuild(
+        transcript: chat.Transcript, record: dict[str, Any], logs: dict[str, str]
+    ) -> dict[str, Floats]:
+        observations.append(mode)
+        if mode == "failed":
+            raise chat.Unusable(chat.Cause.REPLAY)
+        return values
+
+    def fail_after_scoring(
+        self: steps.Steps, groups: list[data.Group], observed: score.Decisions
+    ) -> score.Decisions:
+        if mode == "failed":
+            raise ValueError("open loop stopped")
+        return observed
+
+    monkeypatch.setattr(guard.Guard, "recall_chat_record", read_chat)
+
+    def band_ensembles(
+        store: simulation.Store, payload: dict[str, Any]
+    ) -> dict[str, dict[str, Floats]]:
+        return {arm: values for arm in ("zoon", "alone", "prompted")}
+
+    original_interval = score.h3_interval
+
+    def interval(
+        groups: Sequence[data.Group], arms: Mapping[str, Mapping[str, Floats]]
+    ) -> dict[str, score.Interval]:
+        return original_interval(groups, arms, resamples=48)
+
+    monkeypatch.setattr(score, "h3_interval", interval)
+    monkeypatch.setattr(held_out, "band_ensembles", band_ensembles)
+    monkeypatch.setattr(held_out, "chat_ensemble", rebuild)
+    monkeypatch.setattr(steps.Steps, "open_loop", fail_after_scoring)
+    mode = "usable"
+    result = runner.execute("held-out")["payload"]
+    baseline = {key: result[key] for key in ("h2", "h3", "outcome")}
+    assert result["chat_comparison"] is not None
+    assert len(result["h3"]) == 2
+    state_path = runner.guard.directory / "held-out.json"
+
+    for mode in ("unusable", "failed"):
+        state_path.unlink()
+        if mode == "failed":
+            with pytest.raises(ValueError, match="open loop stopped"):
+                runner.execute("held-out")
+            interrupted = json.loads(state_path.read_bytes())["payload"]
+            assert interrupted["chat_endings"] == [{"step": "held-out", "cause": "REPLAY"}]
+            monkeypatch.setattr(steps.Steps, "open_loop", observed_scores)
+        result = runner.execute("held-out")["payload"]
+        assert {key: result[key] for key in baseline} == baseline
+        assert result["chat_comparison"] is None
+        assert result["chat"]["cause"] == ("REPLIES" if mode == "unusable" else "REPLAY")
+    assert observations == ["usable", "failed"]
