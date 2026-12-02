@@ -8,6 +8,7 @@ from pathlib import Path
 STEP_FILES = (
     "tests/test_run.py",
     "tests/test_interaction_steps.py",
+    "tests/test_interaction_held_out.py",
     "tests/test_interaction_step_faults.py",
     "tests/test_interaction_recovery.py",
     "tests/test_interaction_continuation.py",

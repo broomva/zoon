@@ -84,7 +84,7 @@ class Run:
     def execute(
         self, step: str = "calibrate", *, repair: str | None = None, end_chat: str | None = None
     ) -> dict[str, Any]:
-        if step in ("closed-loop", "recall"):
+        if step in ("closed-loop", "recall", "held-out"):
             return self.steps.execute(step, repair, end_chat)
         if end_chat is not None:
             raise clients.GuardRefusal("ending chat is accepted only for closed-loop or recall")
@@ -243,7 +243,7 @@ class Parser(argparse.ArgumentParser):
 
 def main(arguments: Sequence[str] | None = None) -> int:
     parser = Parser(description=__doc__)
-    parser.add_argument("step", choices=("calibrate", "closed-loop", "recall"))
+    parser.add_argument("step", choices=("calibrate", "closed-loop", "recall", "held-out"))
     parser.add_argument("--stub", action="store_true")
     parser.add_argument("--end-chat", metavar="REASON", help="end chat if its request fails")
     parser.add_argument("--repair", help="reason for the committed repair snapshot")
@@ -284,7 +284,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
             if args.step == "closed-loop":
                 logs = payload["digests"] | payload.get("chat_logs", {})
                 print(f"[simulation] logs = {len(logs)}")
-            else:
+            elif args.step == "recall":
                 print(f"[recall stopped by] {payload['stopped_by']}")
                 for reply in payload["recall"]:
                     response = reply["response"]

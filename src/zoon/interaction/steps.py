@@ -147,8 +147,10 @@ class Steps:
     def execute(
         self, step: str, repair: str | None = None, end_chat: str | None = None
     ) -> dict[str, Any]:
-        if step not in ("closed-loop", "recall"):
+        if step not in ("closed-loop", "recall", "held-out"):
             raise clients.GuardRefusal("unknown or unimplemented step")
+        if step == "held-out" and end_chat is not None:
+            raise clients.GuardRefusal("ending chat is accepted only for closed-loop or recall")
         if end_chat is not None and not end_chat.strip():
             raise clients.GuardRefusal("ending chat requires a nonempty reason")
         operator_reason(end_chat)
@@ -188,7 +190,8 @@ class Steps:
                     self.guard.identity,
                 )
                 self.guard.transcripts["decision"] = self.decision.transcript
-                session = self.open_chat()
+                if step != "held-out":
+                    session = self.open_chat()
                 if step == "recall":
                     prior = self.guard.state("closed-loop")
                     if prior is None:
@@ -197,7 +200,10 @@ class Steps:
                         "chat_endings", prior["payload"].get("chat_endings", []).copy()
                     )
                 self.save()
-                (self.closed_loop if step == "closed-loop" else self.recall)(session, end_chat)
+                if session is None:
+                    self.held_out()
+                else:
+                    (self.closed_loop if step == "closed-loop" else self.recall)(session, end_chat)
                 return self.save("completed")
             except BaseException as error:
                 if (
@@ -239,6 +245,9 @@ class Steps:
                 if isinstance(error, decisions.StorageFault):
                     raise clients.StepFailure("could not persist decision transcript") from None
                 raise
+
+    def held_out(self) -> None:
+        raise NotImplementedError("held-out scoring is incomplete")
 
     def closed_loop(self, session: chat.Session, end_chat: str | None) -> None:
         if self.decision is None:
