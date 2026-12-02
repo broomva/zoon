@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from zoon.interaction import budget, chat, data, decisions, held_out, score, simulation
+from zoon.interaction import budget, chat, data, decisions, held_out, report, score, simulation
 from zoon.interaction.guard import (
     ORDER,
     Guard,
@@ -284,7 +284,7 @@ class Steps:
             states = [state for name in ORDER[:-1] if (state := self.guard.state(name))]
             return self.guard.save(
                 "report",
-                {"steps": {state["step"]: state["commit"] for state in states}},
+                {"outcome": report.verdicts(states)},
                 families=("decision", "chat"),
                 status="completed",
             )
