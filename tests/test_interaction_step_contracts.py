@@ -236,7 +236,11 @@ def test_registration_resume_order_retries_and_files() -> None:
         ),
         (
             "| `src/zoon/interaction/steps.py` | Existing today | "
-            "Closed-loop, recall and operator chat endings |"
+            "Closed-loop, recall, held-out and operator chat endings |"
+        ),
+        (
+            "| `src/zoon/interaction/held_out.py` | Existing today | "
+            "Guarded held-out inputs, scoring and diagnostics |"
         ),
         (
             "| `src/zoon/interaction/simulation.py` | Existing today | Committed-arm "

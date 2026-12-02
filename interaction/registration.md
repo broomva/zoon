@@ -512,7 +512,8 @@ lists the report's output path outside the registered inputs.
 | `src/zoon/interaction/power.py` | Existing today | Training power and coverage calculation |
 | `docs/interaction/power.md` | Existing today | Power assumptions and one recorded run |
 | `src/zoon/interaction/run.py` | Existing today | Calibration and step command dispatch |
-| `src/zoon/interaction/steps.py` | Existing today | Closed-loop, recall and operator chat endings |
+| `src/zoon/interaction/steps.py` | Existing today | Closed-loop, recall, held-out and operator chat endings |
+| `src/zoon/interaction/held_out.py` | Existing today | Guarded held-out inputs, scoring and diagnostics |
 | `src/zoon/interaction/simulation.py` | Existing today | Committed-arm simulation and game log persistence |
 | `src/zoon/interaction/guard.py` | Existing today | Run guards, repairs, state and lock |
 | `src/zoon/interaction/decisions.py` | Existing today | Budgeted decision calls and append-only records |
