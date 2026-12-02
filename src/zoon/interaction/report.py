@@ -2,12 +2,14 @@
 
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
 
-from zoon.interaction import decisions, kernel, prompted, simulation
+from zoon.interaction import decisions, kernel, person, prompted, score, simulation
 from zoon.interaction.games import GAMES
+from zoon.interaction.measure import Floats
 from zoon.pilot import clients
 
 RESULT_PATH = "docs/interaction/result.md"
@@ -30,11 +32,15 @@ def render_verdicts(outcome: Mapping[str, str]) -> list[str]:
     return lines
 
 
-def render(outcome: Mapping[str, str], replay: Mapping[str, str]) -> bytes:
+def render(
+    outcome: Mapping[str, str], replay: Mapping[str, str], null: Mapping[str, bool]
+) -> bytes:
     lines = ["# Interaction test result", "", *render_verdicts(outcome)]
     if replay:
         lines.extend(["", "## Replay", ""])
         lines.extend(f"- {check}: {status}" for check, status in sorted(replay.items()))
+    lines.extend(["", "## Null-interaction checks", ""])
+    lines.extend(f"- {check}: {'passed' if passed else 'failed'}" for check, passed in null.items())
     return ("\n".join(lines) + "\n").encode()
 
 
@@ -47,11 +53,11 @@ def prompted_matches(
     header = json.loads(game.log[0])
     rules = GAMES[header["cell"]]
     history: list[kernel.Observation] = []
-    intents = (row for line in game.log if (row := json.loads(line))["kind"] == "intent")
+    records = iter(intents(game))
     matches = True
     for points in game.rounds:
         for seat in range(rules.size):
-            intent = next(intents)
+            intent = next(records)
             view = kernel.View(rules, seat, tuple(history))
             key = decisions.request_key(simulation.decision_request(view))
             entry = entries.get(key)
@@ -64,3 +70,66 @@ def prompted_matches(
                 matches = False
         history.append(kernel.Observation(tuple(enumerate(points)), kernel.balance(rules, points)))
     return matches
+
+
+def intents(run: kernel.Run) -> list[dict[str, Any]]:
+    return [row for line in run.log if (row := json.loads(line))["kind"] == "intent"]
+
+
+def null_checks(law: person.Person, amounts: kernel.Amounts) -> dict[str, bool]:
+    numbers = law.numbers.copy()
+    others = 2 * law.candidate.phase_size + law.candidate.features.index("others")
+    numbers[others] = 0
+    zero_weight = replace(law, numbers=numbers)
+    equal_choices = True
+    equal_probabilities = True
+    for cell, game in sorted(GAMES.items()):
+        for n in range(score.SIMULATED_GROUPS):
+            group = f"{score.SIMULATION_PREFIX}|{cell}|{n}"
+            choices = [
+                [
+                    (row["band"], row["points"])
+                    for row in intents(
+                        kernel.play(
+                            game,
+                            [kernel.Coded(zero_weight) for _ in range(game.size)],
+                            amounts,
+                            score.SEED,
+                            group,
+                            open_channel=opened,
+                        )
+                    )
+                ]
+                for opened in (True, False)
+            ]
+            equal_choices &= choices[0] == choices[1]
+
+        def zero(_: kernel.View) -> Floats:
+            return np.array([1.0, 0, 0, 0, 0])
+
+        def full(_: kernel.View) -> Floats:
+            return np.array([0, 0, 0, 0, 1.0])
+
+        for seat in range(game.size):
+            probabilities = [
+                [
+                    row["returned"]
+                    for row in intents(
+                        kernel.play(
+                            game,
+                            [kernel.Coded(law) if s == seat else other for s in range(game.size)],
+                            amounts,
+                            score.SEED,
+                            f"{score.SIMULATION_PREFIX}|{cell}|0",
+                            open_channel=False,
+                        )
+                    )
+                    if row["seat"] == seat
+                ]
+                for other in (zero, full)
+            ]
+            equal_probabilities &= probabilities[0] == probabilities[1]
+    return {
+        "Zero others' weight preserves bands and points": equal_choices,
+        "Replacing peers' play preserves closed-channel probabilities": equal_probabilities,
+    }

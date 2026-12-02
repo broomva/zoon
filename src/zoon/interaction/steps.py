@@ -16,6 +16,7 @@ from zoon.interaction import (
     decisions,
     held_out,
     kernel,
+    registered,
     report,
     score,
     simulation,
@@ -301,7 +302,11 @@ class Steps:
             failures = sorted(check for check, status in replay.items() if status == "failed")
             if failures and "reason" not in outcome:
                 outcome.update({"H3": "no verdict", "H3 replay": ", ".join(failures)})
-            raw = report.render(outcome, replay)
+            directory = self.guard.root / "interaction"
+            manifest = directory / "data-manifest.json"
+            laws = registered.read_fitted(directory / "fitted.json", manifest)
+            amounts = registered.read_amounts(directory / "amounts.json", manifest)
+            raw = report.render(outcome, replay, report.null_checks(laws["zoon"], amounts))
             result = self.guard.save(
                 "report",
                 {"outcome": outcome, "digest": digest(raw)},

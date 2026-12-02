@@ -27,6 +27,7 @@ from zoon.pilot import clients
 @pytest.fixture
 def runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> run.Run:
     monkeypatch.setattr(budget, "chat_cap", lambda: budget.Decimal(2544))
+    monkeypatch.setattr(report, "null_checks", lambda *_: {"Synthetic null check": True})
     root = repository(tmp_path / "repo", tag=False)
     (root / ".gitignore").write_bytes((data.REPO / ".gitignore").read_bytes())
     commit(root, "Ignore generated result")
@@ -76,9 +77,8 @@ def test_report_dispatch_never_opens_calling_sessions_or_the_second_seal(
 def test_report_requires_finished_prerequisites(runner: run.Run) -> None:
     with pytest.raises(clients.GuardRefusal, match="report requires completed steps"):
         runner.execute("report")
-    with runner.guard.lock():
-        with pytest.raises(clients.GuardRefusal, match="another command holds"):
-            runner.execute("report")
+    with runner.guard.lock(), pytest.raises(clients.GuardRefusal, match="another command holds"):
+        runner.execute("report")
 
 
 @pytest.mark.parametrize("step", guard.ORDER[:-1])
@@ -211,3 +211,28 @@ def test_report_checks_game_and_prompted_replay(
         assert outcome["H3"] == "no verdict"
         assert f"- H3: no verdict\n- H3 replay: {fault} {name}\n" in text
         assert f"- {fault} {name}: failed\n" in text
+
+
+def test_report_repeats_both_null_checks_on_verified_numbers(
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checks = {
+        "Zero others' weight preserves bands and points": False,
+        "Replacing peers' play preserves closed-channel probabilities": True,
+    }
+    verify = Mock(return_value=checks)
+    monkeypatch.setattr(report, "null_checks", verify)
+    save_prior(runner, terminal="calibrate")
+    runner.execute("report")
+    verify.assert_called_once()
+    law, amounts = verify.call_args.args
+    directory = runner.guard.root / "interaction"
+    manifest = directory / "data-manifest.json"
+    assert (
+        law.numbers.tolist()
+        == registered.read_fitted(directory / "fitted.json", manifest)["zoon"].numbers.tolist()
+    )
+    assert amounts == registered.read_amounts(directory / "amounts.json", manifest)
+    text = (runner.guard.root / report.RESULT_PATH).read_text()
+    for label, status in zip(checks, ("failed", "passed"), strict=True):
+        assert f"- {label}: {status}\n" in text
