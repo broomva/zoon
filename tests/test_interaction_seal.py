@@ -11,7 +11,7 @@ import pytest
 
 from tests.interaction_run_support import commit, git, repository
 from tests.synthetic_groups import FakeMatio, write_raw
-from zoon.interaction import data, guard, registered, split
+from zoon.interaction import data, guard, held_out, registered, split
 from zoon.interaction.games import GAMES
 from zoon.interaction.guard import Guard, digest
 from zoon.pilot import clients
@@ -163,8 +163,7 @@ def test_simulation_digests_and_live_mode_are_required(
         guard.HeldOutPermit(object(), Guard(root))
 
 
-def test_no_source_module_can_call_the_second_seal() -> None:
-    """The later held-out driver will be the first allowed caller outside data."""
+def test_only_held_out_driver_can_call_the_second_seal() -> None:
     restricted = {
         "open_held_out",
         "_pairs",
@@ -179,6 +178,8 @@ def test_no_source_module_can_call_the_second_seal() -> None:
             names = {"_AUTHORITY"}
         elif path == Path(guard.__file__):
             names = {"open_held_out", "_pairs", "_fours", "_SECOND_SEAL"}
+        elif path == Path(held_out.__file__):
+            names -= {"open_held_out"}
         tree = ast.parse(path.read_text())
         references = [
             n
@@ -186,7 +187,13 @@ def test_no_source_module_can_call_the_second_seal() -> None:
             if (isinstance(n, ast.Name) and n.id in names)
             or (
                 isinstance(n, ast.Attribute)
-                and (n.attr in names or (n.attr == "permit" and path != Path(guard.__file__)))
+                and (
+                    n.attr in names
+                    or (
+                        n.attr == "permit"
+                        and path not in (Path(guard.__file__), Path(held_out.__file__))
+                    )
+                )
             )
             or (
                 isinstance(n, ast.ImportFrom)

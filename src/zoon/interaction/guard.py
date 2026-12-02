@@ -16,6 +16,7 @@ import stat
 import subprocess
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from enum import Enum
 from pathlib import Path
 from typing import Any, cast
 
@@ -94,6 +95,14 @@ def checkpoint(transcript: clients.Transcript, keys: list[str] | None = None) ->
             encoded([clients.entry_document(transcript.entries[k]) for k in selected])
         ),
     }
+
+
+class Outcome(Enum):
+    WITHDRAWN = "decision model withdrawn"
+    VERSION = "decision model version changed"
+    CAP = "decision model spending cap reached"
+    FIT = "prompted.fit raised on the recorded recalibration answers"
+    RECORDS = "held-out groups are unreadable or differ from the pinned split"
 
 
 def require_terminal(payload: dict[str, Any], reason: str) -> None:

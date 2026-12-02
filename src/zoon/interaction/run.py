@@ -6,7 +6,6 @@ import os
 import sys
 from collections.abc import Sequence
 from decimal import Decimal
-from enum import Enum
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -15,20 +14,13 @@ import numpy as np
 from zoon.interaction import budget, chat, data, decisions, measure, prompted, score, steps
 from zoon.interaction.guard import (
     Guard,
+    Outcome,
     StateReplacedError,
     checkpoint,
     digest,
     encoded,
 )
 from zoon.pilot import clients
-
-
-class Outcome(Enum):
-    WITHDRAWN = "decision model withdrawn"
-    VERSION = "decision model version changed"
-    CAP = "decision model spending cap reached"
-    FIT = "prompted.fit raised on the recorded recalibration answers"
-    RECORDS = "held-out groups are unreadable or differ from the pinned split"
 
 
 class Run:

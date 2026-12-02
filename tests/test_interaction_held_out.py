@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_interaction_seal import ready, sealed_repository
-from zoon.interaction import run, steps
+from zoon.interaction import data, guard, run, steps
 from zoon.pilot import clients
 
 
@@ -45,3 +45,35 @@ def test_dispatch_uses_the_guard_and_failure_handler(
     assert json.loads(path.read_bytes())["payload"]["diagnostic"] == 8
     assert run.main(["held-out"]) == 1
     assert "completed calling step cannot be repeated" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("fault", ["record", "reader"])
+def test_seal_runs_under_the_lock_once_and_distinguishes_reader_faults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    runner = prepared(tmp_path, monkeypatch)
+    opened = 0
+
+    def fail(permit: object) -> list[data.Group]:
+        nonlocal opened
+        assert guard.require_permit(permit) is runner.guard
+        opened += 1
+        if fault == "record":
+            raise data.RecordFault("bad contribution")
+        raise ValueError("reader failed")
+
+    monkeypatch.setattr(data, "open_held_out", fail)
+    if fault == "record":
+        state = runner.execute("held-out")
+        assert state["status"] == "terminal"
+        assert state["payload"]["outcome"] == {
+            "H2": "no verdict",
+            "H3": "no verdict",
+            "reason": "RECORDS",
+        }
+    else:
+        with pytest.raises(ValueError, match="reader failed"):
+            runner.execute("held-out")
+        state = json.loads((runner.guard.directory / "held-out.json").read_bytes())
+        assert state["status"] == "interrupted"
+    assert opened == 1

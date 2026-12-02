@@ -4,9 +4,10 @@ from dataclasses import asdict
 from decimal import Decimal
 from typing import Any
 
-from zoon.interaction import budget, chat, decisions, score, simulation
+from zoon.interaction import budget, chat, data, decisions, held_out, score, simulation
 from zoon.interaction.guard import (
     Guard,
+    Outcome,
     StateReplacedError,
     checkpoint,
     digest,
@@ -201,7 +202,10 @@ class Steps:
                     )
                 self.save()
                 if session is None:
-                    self.payload.update(self.held_out())
+                    result = self.held_out()
+                    if isinstance(result, Outcome):
+                        return self.terminal(result)
+                    self.payload.update(result)
                 else:
                     (self.closed_loop if step == "closed-loop" else self.recall)(session, end_chat)
                 return self.save("completed")
@@ -246,7 +250,15 @@ class Steps:
                     raise clients.StepFailure("could not persist decision transcript") from None
                 raise
 
-    def held_out(self) -> dict[str, Any]:
+    def terminal(self, outcome: Outcome) -> dict[str, Any]:
+        self.payload["outcome"] = {"H2": "no verdict", "H3": "no verdict", "reason": outcome.name}
+        return self.save("terminal", outcome.value)
+
+    def held_out(self) -> dict[str, Any] | Outcome:
+        try:
+            held_out.read_groups(self.guard)
+        except data.RecordFault:
+            return Outcome.RECORDS
         raise NotImplementedError("held-out scoring is incomplete")
 
     def closed_loop(self, session: chat.Session, end_chat: str | None) -> None:
