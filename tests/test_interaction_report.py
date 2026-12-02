@@ -7,7 +7,20 @@ from unittest.mock import Mock
 import pytest
 
 from tests.interaction_run_support import commit, git, repository
-from zoon.interaction import budget, chat, data, decisions, guard, report, run
+from zoon.interaction import (
+    budget,
+    chat,
+    data,
+    decisions,
+    guard,
+    kernel,
+    prompted,
+    registered,
+    report,
+    run,
+    simulation,
+)
+from zoon.interaction.games import GAMES
 from zoon.pilot import clients
 
 
@@ -134,3 +147,67 @@ def test_report_retries_after_failed_atomic_replace(
     assert not path.exists()
     assert not list(path.parent.iterdir())
     assert runner.execute("report")["payload"]["digest"] == guard.digest(path.read_bytes())
+
+
+def save_band_result(runner: run.Run) -> str:
+    gate = runner.guard
+    directory = gate.root / "interaction"
+    amounts = registered.read_amounts(directory / "amounts.json", directory / "data-manifest.json")
+    calibration = prompted.Recalibration(1.5, (0.1, 0.2, -0.3, 0.4))
+    game = GAMES["2-FE"]
+    with gate.lock():
+        gate.before("calibrate")
+        gate.save(
+            "calibrate",
+            {"recalibration": calibration.numbers.tolist()},
+            families=("decision", "chat"),
+            status="completed",
+        )
+        gate.before("closed-loop")
+        session = decisions.Session(
+            gate.transcript_directory, runner.client, budget.DECISION_CAP, gate.identity
+        )
+        agent = simulation.Prompted(session, calibration)
+        play = kernel.play(game, [agent] * game.size, amounts, 20261120, "registered|2-FE|0")
+        payload: dict[str, Any] = {}
+        store = simulation.Store(gate, payload, lambda: None)
+        outputs = store.record("prompted", game.cell, (play,))
+        payload["digests"].update(outputs)
+        payload["simulations"]["prompted"] = sorted(outputs)
+        gate.save("closed-loop", payload, families=("decision", "chat"), status="completed")
+        for step, payload in (
+            ("recall", {}),
+            ("held-out", {"outcome": {"H2": "passed", "H3": "failed"}}),
+        ):
+            gate.before(step)
+            gate.save(step, payload, families=("decision", "chat"), status="completed")
+    return next(iter(outputs))
+
+
+@pytest.mark.parametrize("fault", ["none", "game log", "prompted transcript"])
+def test_report_checks_game_and_prompted_replay(
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    name = save_band_result(runner)
+
+    def fail(_: bytes) -> kernel.Run:
+        raise ValueError("replay failed")
+
+    if fault == "game log":
+        monkeypatch.setattr(kernel, "replay", fail)
+    elif fault == "prompted transcript":
+        # The kernel replays the same bytes. Only the recalibration changes.
+        monkeypatch.setattr(simulation, "read_recalibration", lambda _: prompted.Recalibration())
+
+    outcome = runner.execute("report")["payload"]["outcome"]
+    text = (runner.guard.root / report.RESULT_PATH).read_text()
+    assert outcome["H2"] == "passed"
+    assert "- H2: passed\n" in text
+    if fault == "none":
+        assert outcome["H3"] == "failed"
+        assert "- H3: failed\n" in text
+        assert f"- prompted transcript {name}: passed\n" in text
+    else:
+        assert outcome["H3"] == "no verdict"
+        assert f"- H3: no verdict\n- H3 replay: {fault} {name}\n" in text
+        assert f"- {fault} {name}: failed\n" in text

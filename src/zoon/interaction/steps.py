@@ -9,7 +9,17 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from zoon.interaction import budget, chat, data, decisions, held_out, report, score, simulation
+from zoon.interaction import (
+    budget,
+    chat,
+    data,
+    decisions,
+    held_out,
+    kernel,
+    report,
+    score,
+    simulation,
+)
 from zoon.interaction.guard import (
     ORDER,
     Guard,
@@ -18,6 +28,7 @@ from zoon.interaction.guard import (
     checkpoint,
     digest,
     encoded,
+    guarded_output,
     operator_reason,
 )
 from zoon.pilot import clients
@@ -286,7 +297,11 @@ class Steps:
             self.guard.before("report", repair)
             states = [state for name in ORDER[:-1] if (state := self.guard.state(name))]
             outcome = report.verdicts(states)
-            raw = report.render(outcome)
+            replay = self.replay_bands()
+            failures = sorted(check for check, status in replay.items() if status == "failed")
+            if failures and "reason" not in outcome:
+                outcome.update({"H3": "no verdict", "H3 replay": ", ".join(failures)})
+            raw = report.render(outcome, replay)
             result = self.guard.save(
                 "report",
                 {"outcome": outcome, "digest": digest(raw)},
@@ -296,6 +311,33 @@ class Steps:
             path = self.guard.root / report.RESULT_PATH
             self.write_report(path, raw)
             return result
+
+    def replay_bands(self) -> dict[str, str]:
+        closed = self.guard.state("closed-loop")
+        if closed is None:
+            return {}
+        payload = closed["payload"]
+        checks: dict[str, str] = {}
+        prompted_logs = set(payload.get("simulations", {}).get("prompted", ()))
+        entries = self.guard.transcripts["decision"].entries
+        calibration = simulation.read_recalibration(self.guard) if prompted_logs else None
+        for name, expected in sorted(payload.get("digests", {}).items()):
+            raw = guarded_output(self.guard.storage, name, expected)
+            try:
+                replayed = kernel.replay(raw)
+                if digest(replayed.bytes) != expected:
+                    raise ValueError("replayed bytes differ")
+            except (ValueError, LookupError, TypeError, ArithmeticError):
+                checks[f"game log {name}"] = "failed"
+                continue
+            checks[f"game log {name}"] = "passed"
+            if name in prompted_logs and calibration is not None:
+                try:
+                    matched = report.prompted_matches(replayed, calibration, entries)
+                except (ValueError, LookupError, TypeError, ArithmeticError):
+                    matched = False
+                checks[f"prompted transcript {name}"] = "passed" if matched else "failed"
+        return checks
 
     @staticmethod
     def write_report(path: Path, raw: bytes) -> None:
