@@ -1,9 +1,12 @@
 """Guarded simulation and recognition steps, with durable chat-only endings."""
 
+import os
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from zoon.interaction import budget, chat, data, decisions, held_out, report, score, simulation
@@ -282,12 +285,40 @@ class Steps:
         with self.guard.lock():
             self.guard.before("report", repair)
             states = [state for name in ORDER[:-1] if (state := self.guard.state(name))]
-            return self.guard.save(
+            outcome = report.verdicts(states)
+            raw = report.render(outcome)
+            result = self.guard.save(
                 "report",
-                {"outcome": report.verdicts(states)},
+                {"outcome": outcome, "digest": digest(raw)},
                 families=("decision", "chat"),
                 status="completed",
             )
+            path = self.guard.root / report.RESULT_PATH
+            self.write_report(path, raw)
+            return result
+
+    @staticmethod
+    def write_report(path: Path, raw: bytes) -> None:
+        if path.is_symlink() or path.parent.resolve() != path.parent:
+            raise clients.GuardRefusal("report output cannot use a symlink")
+        if path.is_file() and path.read_bytes() == raw:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            try:
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+                handle.close()
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+        descriptor = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
 
     def _utc_now(self) -> datetime:
         return self.clock().astimezone(UTC)

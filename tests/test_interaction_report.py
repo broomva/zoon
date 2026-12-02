@@ -6,15 +6,19 @@ from unittest.mock import Mock
 
 import pytest
 
-from tests.interaction_run_support import repository
-from zoon.interaction import budget, chat, data, decisions, guard, run
+from tests.interaction_run_support import commit, git, repository
+from zoon.interaction import budget, chat, data, decisions, guard, report, run
 from zoon.pilot import clients
 
 
 @pytest.fixture
 def runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> run.Run:
     monkeypatch.setattr(budget, "chat_cap", lambda: budget.Decimal(2544))
-    return run.Run(repository(tmp_path / "repo"), client=clients.StubClient("decision"))
+    root = repository(tmp_path / "repo", tag=False)
+    (root / ".gitignore").write_bytes((data.REPO / ".gitignore").read_bytes())
+    commit(root, "Ignore generated result")
+    git(root, "tag", guard.TAG)
+    return run.Run(root, client=clients.StubClient("decision"))
 
 
 def save_prior(
@@ -79,3 +83,54 @@ def test_report_carries_the_first_terminal_outcome(
     assert all(
         state["previous"][later] is None for later in guard.ORDER[guard.ORDER.index(step) + 1 : -1]
     )
+
+
+def test_report_repeats_with_untracked_and_committed_output(runner: run.Run) -> None:
+    root = runner.guard.root
+    path = root / report.RESULT_PATH
+    save_prior(runner, terminal="calibrate", outcome=guard.Outcome.FIT)
+    original = runner.execute("report")
+    raw = path.read_bytes()
+    assert b"- H2: no verdict\n- H3: no verdict\n" in raw
+    assert b"- Run ended: prompted.fit raised on the recorded recalibration answers\n" in raw
+    assert original["payload"]["digest"] == guard.digest(raw)
+    assert git(root, "status", "--porcelain", "--untracked-files=all") == ""
+    assert runner.execute("report") == original
+    assert path.read_bytes() == raw
+
+    git(root, "add", "-f", report.RESULT_PATH)
+    git(root, "commit", "-m", "Publish result")
+    assert runner.execute("report") == original
+    assert path.read_bytes() == raw
+
+    path.write_bytes(raw + b"dirty")
+    with pytest.raises(clients.GuardRefusal, match="requires a clean work tree"):
+        runner.execute("report")
+
+
+def test_report_refuses_a_different_untracked_file(runner: run.Run) -> None:
+    save_prior(runner, terminal="calibrate")
+    (runner.guard.root / "unexpected.md").write_text("untracked")
+    with pytest.raises(clients.GuardRefusal, match="requires a clean work tree"):
+        runner.execute("report")
+
+
+def test_report_retries_after_failed_atomic_replace(
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_prior(runner, terminal="calibrate")
+    with monkeypatch.context() as patch:
+        original = Path.replace
+
+        def replace(source: Path, target: Path) -> Path:
+            if target.name == "result.md":
+                raise OSError("simulated replace failure")
+            return original(source, target)
+
+        patch.setattr(Path, "replace", replace)
+        with pytest.raises(OSError, match="simulated replace failure"):
+            runner.execute("report")
+    path = runner.guard.root / report.RESULT_PATH
+    assert not path.exists()
+    assert not list(path.parent.iterdir())
+    assert runner.execute("report")["payload"]["digest"] == guard.digest(path.read_bytes())

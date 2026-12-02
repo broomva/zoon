@@ -11,3 +11,4 @@ build/
 .env
 .env.*
 /data/
+/docs/interaction/result.md
