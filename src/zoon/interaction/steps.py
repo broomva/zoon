@@ -320,6 +320,18 @@ class Steps:
                 self.add_ending(chat.Cause.REPLAY.name)
         h3, summaries, chat_comparison = held_out.h3_comparisons(groups, arms)
         self.payload.update(h3=h3, summaries=summaries, chat_comparison=chat_comparison)
+        below_floor = {arm: values.raised_choices for arm, values in coded.items()}
+        alone_rescored = held_out.h2_difference(
+            groups,
+            coded["zoon"],
+            coded["alone"],
+            candidate_floor=score.RESCORING_FLOOR,
+            other_floor=score.RESCORING_FLOOR,
+        ).tolist()
+        self.payload.update(below_floor=below_floor, h2_rescored={"alone": alone_rescored})
+        self.payload["coverage"] = held_out.coverage(groups, arms)
+        self.payload["game_left_out"] = held_out.game_left_out(self.guard, groups, coded)
+        self.payload["against_chance"] = held_out.against_chance(groups)
         self.save()
         baseline = self.open_loop(groups, coded["zoon"])
         prompted_comparison = held_out.comparison(
@@ -327,6 +339,13 @@ class Steps:
         )
         return {
             "h2": {"alone": alone, "prompted": prompted_comparison},
+            "below_floor": {**below_floor, "prompted": baseline.raised_choices},
+            "h2_rescored": {
+                "alone": alone_rescored,
+                "prompted": held_out.h2_difference(
+                    groups, coded["zoon"], baseline, candidate_floor=score.RESCORING_FLOOR
+                ).tolist(),
+            },
             "outcome": {
                 "H2": score.hypothesis_verdict(alone["verdict"], prompted_comparison["verdict"]),
                 "H3": score.hypothesis_verdict(

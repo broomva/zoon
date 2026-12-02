@@ -19,6 +19,8 @@ from zoon.interaction import (
     guard,
     held_out,
     kernel,
+    measure,
+    person,
     prompted,
     registered,
     run,
@@ -42,6 +44,12 @@ def prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> run.Run:
     runner = run.Run(root, client=clients.StubClient("decision"))
     with runner.guard.lock():
         ready(runner.guard, simulation_names=True)
+    laws = registered.read_fitted()
+
+    def fits(training: Sequence[data.Group]) -> dict[str, person.Person]:
+        return laws
+
+    monkeypatch.setattr(registered, "fit", fits)
     return runner
 
 
@@ -132,6 +140,21 @@ def test_coded_comparison_is_saved_before_open_loop(
         assert alone["estimate"] == pytest.approx(expected)
         assert alone["lower"] <= alone["upper"]
         assert alone["threshold"] == score.H2_THRESHOLD
+        assert alone["estimate_passes"] is (alone["estimate"] >= score.H2_THRESHOLD)
+        assert alone["lower_passes"] is (alone["lower"] > 0)
+        payload = running["payload"]
+        assert payload["below_floor"] == {
+            arm: result.raised_choices for arm, result in coded.items()
+        }
+        rescored = coded["zoon"].logs(person.FLOOR) - coded["alone"].logs(person.FLOOR)
+        rescored_means = score.group_means(rescored[:, None], observed.group, groups)
+        assert (
+            payload["h2_rescored"]["alone"]
+            == score.h2_interval(rescored_means, groups).table()[0].tolist()
+        )
+        assert set(payload["game_left_out"]) == set(GAMES)
+        real, chance = measure.against_chance(groups)
+        assert payload["against_chance"] == {"real": real.tolist(), "chance": chance.tolist()}
         raise ValueError("open-loop interruption")
 
     monkeypatch.setattr(steps.Steps, "open_loop", open_loop)
@@ -243,10 +266,7 @@ def test_ensemble_is_indexed_by_simulated_group_number() -> None:
 def test_digest_matching_unreplayable_log_preserves_h2(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    root, _ = sealed_repository(tmp_path, monkeypatch)
-    runner = run.Run(root, client=clients.StubClient("decision"))
-    with runner.guard.lock():
-        ready(runner.guard, simulation_names=True)
+    runner = prepared(tmp_path, monkeypatch)
     monkeypatch.setattr(steps.Steps, "open_loop", observed_scores)
 
     result = runner.execute("held-out")
@@ -356,3 +376,10 @@ def test_chat_ending_does_not_change_either_hypothesis(
         assert result["chat_comparison"] is None
         assert result["chat"]["cause"] == ("REPLIES" if mode == "unusable" else "REPLAY")
     assert observations == ["usable", "failed"]
+
+
+def test_coverage_is_inclusive_and_omits_undefined_values() -> None:
+    grid = np.arange(101, dtype=float)
+    simulated = np.column_stack((grid, grid, np.full_like(grid, np.nan)))
+    observed = np.array([[5, 95, np.nan], [4, 96, np.nan]])
+    np.testing.assert_equal(compare.coverage(observed, simulated), [[1, 1, np.nan], [0, 0, np.nan]])

@@ -12,6 +12,7 @@ from zoon.interaction import (
     data,
     decisions,
     kernel,
+    measure,
     prompted,
     registered,
     score,
@@ -163,3 +164,52 @@ def h3_comparisons(
             name: row.tolist() for name, row in zip(compare.SUMMARIES, rows, strict=True)
         }
     return comparisons, summaries, chat_comparison
+
+
+def coverage(
+    groups: Sequence[data.Group], arms: Mapping[str, Mapping[str, Floats]]
+) -> dict[str, dict[str, float]]:
+    observed = score.observed(groups)
+    for cell, human in observed.items():
+        score.validate_summaries(human, cell)
+    results: dict[str, dict[str, float]] = {}
+    for arm, simulations in arms.items():
+        covered: list[Floats] = []
+        for cell, human in observed.items():
+            simulated = simulations[cell]
+            score.validate_summaries(simulated, cell)
+            covered.append(compare.coverage(human, simulated))
+        means = np.nanmean(np.concatenate(covered), axis=0)
+        score.finite(means)
+        results[arm] = dict(zip(compare.SUMMARIES, map(float, means), strict=True))
+    return results
+
+
+def game_left_out(
+    guard: Guard, groups: Sequence[data.Group], coded: Mapping[str, score.Decisions]
+) -> dict[str, dict[str, float]]:
+    training = data.load(
+        guard.root / "data" / "groups" / "training.json",
+        manifest=guard.root / "interaction" / "data-manifest.json",
+    )
+    primary_difference = coded["zoon"].logs() - coded["alone"].logs()
+    results: dict[str, dict[str, float]] = {}
+    for cell, indices in score.by_game(groups).items():
+        laws = registered.fit([group for group in training if group.cell != cell])
+        omitted = [groups[int(i)] for i in indices]
+        scores = {arm: float(score.coded(law, omitted).logs().mean()) for arm, law in laws.items()}
+        results[cell] = {
+            **scores,
+            "difference": scores["zoon"] - scores["alone"],
+            "committed_difference": float(
+                primary_difference[np.isin(coded["zoon"].group, indices)].mean()
+            ),
+        }
+    return results
+
+
+def against_chance(groups: Sequence[data.Group]) -> dict[str, list[Any]]:
+    real, chance = measure.against_chance(sorted(groups, key=lambda g: (g.cell, g.index)))
+    score.finite(real)
+    score.finite(chance)
+    return {"real": real.tolist(), "chance": chance.tolist()}
