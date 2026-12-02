@@ -27,7 +27,7 @@ from zoon.pilot import clients
 @pytest.fixture
 def runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> run.Run:
     monkeypatch.setattr(budget, "chat_cap", lambda: budget.Decimal(2544))
-    monkeypatch.setattr(report, "null_checks", lambda *_: {"Synthetic null check": True})
+    monkeypatch.setattr(report, "null_checks", Mock(return_value={"Synthetic null check": True}))
     root = repository(tmp_path / "repo", tag=False)
     (root / ".gitignore").write_bytes((data.REPO / ".gitignore").read_bytes())
     commit(root, "Ignore generated result")
@@ -68,7 +68,7 @@ def test_report_dispatch_never_opens_calling_sessions_or_the_second_seal(
     monkeypatch.setattr(decisions, "Session", forbidden)
     monkeypatch.setattr(chat, "Session", forbidden)
     monkeypatch.setattr(data, "open_held_out", forbidden)
-    monkeypatch.setattr(run, "Run", lambda **_: runner)
+    monkeypatch.setattr(run, "Run", Mock(return_value=runner))
     assert run.main(["report"]) == 0
     assert capsys.readouterr().out == "[interaction live] report = completed\n"
     forbidden.assert_not_called()
@@ -197,7 +197,9 @@ def test_report_checks_game_and_prompted_replay(
         monkeypatch.setattr(kernel, "replay", fail)
     elif fault == "prompted transcript":
         # The kernel replays the same bytes. Only the recalibration changes.
-        monkeypatch.setattr(simulation, "read_recalibration", lambda _: prompted.Recalibration())
+        monkeypatch.setattr(
+            simulation, "read_recalibration", Mock(return_value=prompted.Recalibration())
+        )
 
     outcome = runner.execute("report")["payload"]["outcome"]
     text = (runner.guard.root / report.RESULT_PATH).read_text()
@@ -236,3 +238,265 @@ def test_report_repeats_both_null_checks_on_verified_numbers(
     text = (runner.guard.root / report.RESULT_PATH).read_text()
     for label, status in zip(checks, ("failed", "passed"), strict=True):
         assert f"- {label}: {status}\n" in text
+
+
+def table_rows(text: str, title: str) -> list[list[str]]:
+    section = text.partition(f"## {title}\n\n")[2]
+    return [row[2:-2].split(" | ") for row in section.split("\n\n")[0].splitlines()[2:]]
+
+
+def test_report_renders_saved_scores_and_provenance_by_value() -> None:
+    h2 = {
+        "estimate": -0.0011,
+        "lower": -0.0022,
+        "upper": 0.0067,
+        "threshold": 0.0052,
+        "estimate_passes": False,
+        "lower_passes": False,
+        "verdict": "failed",
+    }
+    h3 = {
+        "estimate": 0.0031,
+        "lower": 0.0001,
+        "upper": 0.0043,
+        "threshold": 0.0031,
+        "estimate_passes": True,
+        "lower_passes": True,
+        "verdict": "passed",
+    }
+    states = [
+        {
+            "step": "calibrate",
+            "commit": "a" * 40,
+            "status": "completed",
+            "transcripts": {"decision": {"digest": "0" * 64}},
+            "payload": {
+                "calls": 29,
+                "input_tokens": 1312,
+                "output_tokens": 29,
+                "spending": "0.000055104",
+                "transcript": {"digest": "1" * 64},
+                "answers": {"digest": "2" * 64},
+                "fit_requests": "3" * 64,
+                "disguise_answers": {"digest": "4" * 64},
+                "recalibration": [0.1, -0.2, 0.3, -0.4, 0.5],
+                "disguise": {"mean_log_probability_change": -0.12, "mean_total_variation": 0.17},
+            },
+        },
+        {
+            "step": "closed-loop",
+            "commit": "b" * 40,
+            "status": "completed",
+            "transcripts": {},
+            "payload": {
+                "digests": {"bands/2-FE/0.jsonl": "5" * 64},
+                "chat_logs": {"chat/2-FE/0.jsonl": "6" * 64},
+            },
+        },
+        {
+            "step": "recall",
+            "commit": "c" * 40,
+            "status": "completed",
+            "transcripts": {"chat": {"digest": "7" * 64}},
+            "payload": {
+                "chat": {
+                    "calls": 17,
+                    "input_tokens": 21,
+                    "output_tokens": 47,
+                    "thinking_tokens": 19,
+                    "spending": "0.00124",
+                    "transcript": {"digest": "8" * 64, "lines": 18},
+                },
+                "stopped_by": "VERSION",
+                "recall": [
+                    {
+                        "game": "2-FE",
+                        "status": "judged",
+                        "flagged": True,
+                        "line": 17,
+                        "entry_digest": "9" * 64,
+                        "response": {
+                            "text": "Wang.\nAll details. `",
+                            "version": "gemini-4-carbon-1",
+                            "input_tokens": 13,
+                            "output_tokens": 11,
+                            "thinking_tokens": 7,
+                        },
+                    },
+                    {
+                        "game": "4-FE",
+                        "status": "not judged: version",
+                        "flagged": False,
+                        "line": 18,
+                        "entry_digest": "a" * 64,
+                        "response": {
+                            "text": "",
+                            "version": "another-version",
+                            "input_tokens": 8,
+                            "output_tokens": 36,
+                            "thinking_tokens": 12,
+                        },
+                    },
+                ],
+            },
+        },
+        {
+            "step": "held-out",
+            "commit": "d" * 40,
+            "status": "terminal",
+            "reason": guard.Outcome.TIME_LIMIT.value,
+            "transcripts": {},
+            "payload": {
+                "outcome": {"H2": "no verdict", "H3": "no verdict", "reason": "TIME_LIMIT"},
+                "h2": {"alone": h2, "prompted": {**h2, "estimate": -0.0013}},
+                "h3": {"alone": h3, "prompted": {**h3, "estimate": 0.0032}},
+                "below_floor": {"alone": 101, "prompted": 22, "zoon": 33},
+                "h2_rescored": {"alone": [0.0, -0.2, 0.9], "prompted": [0.2, -0.1, 0.3]},
+                "summaries": {"alone": {"movement": [-0.5, -0.99, 0.19]}},
+                "coverage": {"zoon": {"movement": 0.81}, "alone": {"type gap": 0.72}},
+                "game_left_out": {
+                    "2-FE": {
+                        "zoon": -0.1,
+                        "alone": -0.5,
+                        "difference": 0.4,
+                        "committed_difference": -0.3,
+                    },
+                },
+                "against_chance": {
+                    "real": [0.1, 0.2, 0.3, 0.4],
+                    "chance": [[0.11, 0.12, 0.13, 0.14], [0.21, 0.22, 0.23, 0.24]],
+                },
+            },
+        },
+    ]
+    record = report.Record(
+        "e" * 40,
+        "f" * 40,
+        {"src/example.py": "100644:" + "b" * 64},
+        [
+            {
+                "number": 1,
+                "commit": "f" * 40,
+                "reason": "Restore execution",
+                "files": ["src/example.py"],
+                "digest": "c" * 64,
+            }
+        ],
+    )
+    text = report.render(
+        report.verdicts(states), {}, {}, states, {"zoon": 20, "alone": 18}, record
+    ).decode()
+    assert (
+        "- H2: no verdict\n- H3: no verdict\n- Run ended: " + guard.Outcome.TIME_LIMIT.value in text
+    )
+    comparisons = [
+        ["H2", "alone", "-0.0011", "-0.0022", "0.0067", "0.0052", "no", "no", "failed"],
+        ["H2", "prompted", "-0.0013", "-0.0022", "0.0067", "0.0052", "no", "no", "failed"],
+        ["H3", "alone", "0.0031", "0.0001", "0.0043", "0.0031", "yes", "yes", "passed"],
+        ["H3", "prompted", "0.0032", "0.0001", "0.0043", "0.0031", "yes", "yes", "passed"],
+    ]
+    assert table_rows(text, "Gating comparisons") == comparisons
+    assert table_rows(text, "Own twin (same comparisons with alone)") == comparisons[::2]
+    assert table_rows(text, "H2 probabilities below the scoring floor") == [
+        ["alone", "101"],
+        ["prompted", "22"],
+        ["zoon", "33"],
+    ]
+    assert table_rows(text, "H2 rescored with the coded-arm floor") == [
+        ["alone", "0.0", "-0.2", "0.9"],
+        ["prompted", "0.2", "-0.1", "0.3"],
+    ]
+    assert table_rows(text, "H3 summary differences") == [
+        ["alone", "movement", "-0.5", "-0.99", "0.19"],
+    ]
+    assert table_rows(text, "H3 coverage") == [
+        ["alone", "type gap", "0.72"],
+        ["zoon", "movement", "0.81"],
+    ]
+    assert table_rows(text, "Game left out") == [["2-FE", "-0.1", "-0.5", "0.4", "-0.3"]]
+    assert table_rows(text, "When closeness arises") == [
+        ["Observed", "0.1", "0.2", "0.3", "0.4"],
+        ["1", "0.11", "0.12", "0.13", "0.14"],
+        ["2", "0.21", "0.22", "0.23", "0.24"],
+    ]
+    assert table_rows(text, "Fitted-number counts") == [
+        ["alone", "18"],
+        ["chat", "0"],
+        ["prompted", "5"],
+        ["zoon", "20"],
+    ]
+    assert table_rows(text, "Recalibration") == [
+        ["Beta", "0.1"],
+        ["Shift 1", "-0.2"],
+        ["Shift 2", "0.3"],
+        ["Shift 3", "-0.4"],
+        ["Shift 4", "0.5"],
+    ]
+    assert table_rows(text, "Disguise") == [
+        ["mean_log_probability_change", "-0.12"],
+        ["mean_total_variation", "0.17"],
+    ]
+    assert table_rows(text, "Recorded model usage") == [
+        ["calibrate", "jev-1.14.0", "29", "1312", "29", "—", "0.000055104"],
+        ["recall", "gemini-4-carbon", "17", "21", "47", "19", "0.00124"],
+    ]
+    assert table_rows(text, "Transcript digests") == [
+        ["calibrate", "decision checkpoint", "0" * 64, "—"],
+        ["calibrate", "decision transcript", "1" * 64, "—"],
+        ["calibrate", "decision answers", "2" * 64, "—"],
+        ["calibrate", "decision disguise_answers", "4" * 64, "—"],
+        ["calibrate", "decision fit requests", "3" * 64, "—"],
+        ["recall", "chat checkpoint", "7" * 64, "—"],
+        ["recall", "chat transcript", "8" * 64, "18"],
+    ]
+    assert table_rows(text, "Game log digests") == [
+        ["closed-loop", "bands/2-FE/0.jsonl", "5" * 64],
+        ["closed-loop", "chat/2-FE/0.jsonl", "6" * 64],
+    ]
+    assert table_rows(text, "Commits") == [
+        ["Registration", "e" * 40],
+        ["calibrate", "a" * 40],
+        ["closed-loop", "b" * 40],
+        ["recall", "c" * 40],
+        ["held-out", "d" * 40],
+        ["report", "f" * 40],
+    ]
+    assert table_rows(text, "Repairs") == [
+        ["1", "f" * 40, "Restore execution", "src/example.py", "c" * 64],
+    ]
+    assert table_rows(text, "Files differing from registration") == [
+        ["src/example.py", "100644:" + "b" * 64],
+    ]
+    assert "Supervision of the arms is unequal." in text
+    assert "Recall stopped by: VERSION\n" in text
+    assert (
+        "### 2-FE\n\n- Status: judged\n- Flagged: yes\n- Version: gemini-4-carbon-1\n"
+        "- Input tokens: 13\n- Output tokens: 11\n- Thinking tokens: 7\n- Transcript line: 17\n"
+        f"- Entry digest: {'9' * 64}\n\n```\nWang.\nAll details. `\n```\n"
+    ) in text
+    assert (
+        "### 4-FE\n\n- Status: not judged: version\n- Flagged: no\n- Version: another-version\n"
+        "- Input tokens: 8\n- Output tokens: 36\n- Thinking tokens: 12\n- Transcript line: 18\n"
+        f"- Entry digest: {'a' * 64}\n\nno reply\n"
+    ) in text
+    for game in set(GAMES) - {"2-FE", "4-FE"}:
+        assert f"### {game}\n\n- Status: not asked\n- Flagged: no\n\nno reply\n" in text
+
+
+def test_report_keeps_absolute_paths_and_connection_metadata_out_of_output(
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = runner.guard
+    save_prior(runner, terminal="calibrate")
+    (gate.root / "src/code.py").write_text("value = 2\n")
+    commit(gate.root)
+    secret = "dummy-project-for-output-test"
+    monkeypatch.setenv("ZOON_VERTEX_PROJECT", secret)
+    with pytest.raises(clients.GuardRefusal, match="operator reason contains connection metadata"):
+        runner.execute("report", repair=secret)
+    assert not (gate.root / report.RESULT_PATH).exists()
+    runner.execute("report", repair=f"Restore entry point from {gate.root}/src/code.py")
+    text = (gate.root / report.RESULT_PATH).read_text()
+    assert str(gate.root) not in text and secret not in text
+    assert "Restore entry point from [path omitted]" in text
+    assert "src/code.py" in text

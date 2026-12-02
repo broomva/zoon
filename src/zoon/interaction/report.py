@@ -1,16 +1,17 @@
 """Render the interaction result from guarded records."""
 
 import json
+import re
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import Any, cast
 
 import numpy as np
 
-from zoon.interaction import decisions, kernel, person, prompted, score, simulation
+from zoon.interaction import chat, decisions, kernel, measure, person, prompted, score, simulation
 from zoon.interaction.games import GAMES
 from zoon.interaction.measure import Floats
-from zoon.pilot import clients
+from zoon.pilot import clients, prices
 
 RESULT_PATH = "docs/interaction/result.md"
 
@@ -19,7 +20,7 @@ def verdicts(states: Sequence[dict[str, Any]]) -> dict[str, str]:
     for state in states:
         if state["status"] == "terminal":
             return {**state["payload"]["outcome"], "reason": state["reason"]}
-    held = next((state["payload"] for state in states if state["step"] == "held-out"), {})
+    held = payload_for(states, "held-out")
     return dict(held.get("outcome", {"H2": "no verdict", "H3": "no verdict"}))
 
 
@@ -28,20 +29,8 @@ def render_verdicts(outcome: Mapping[str, str]) -> list[str]:
     if "H3 replay" in outcome:
         lines.append(f"- H3 replay: {outcome['H3 replay']}")
     if "reason" in outcome:
-        lines.append(f"- Run ended: {outcome['reason']}")
+        lines.append(f"- Run ended: {public_text(outcome['reason'])}")
     return lines
-
-
-def render(
-    outcome: Mapping[str, str], replay: Mapping[str, str], null: Mapping[str, bool]
-) -> bytes:
-    lines = ["# Interaction test result", "", *render_verdicts(outcome)]
-    if replay:
-        lines.extend(["", "## Replay", ""])
-        lines.extend(f"- {check}: {status}" for check, status in sorted(replay.items()))
-    lines.extend(["", "## Null-interaction checks", ""])
-    lines.extend(f"- {check}: {'passed' if passed else 'failed'}" for check, passed in null.items())
-    return ("\n".join(lines) + "\n").encode()
 
 
 def prompted_matches(
@@ -104,10 +93,10 @@ def null_checks(law: person.Person, amounts: kernel.Amounts) -> dict[str, bool]:
             ]
             equal_choices &= choices[0] == choices[1]
 
-        def zero(_: kernel.View) -> Floats:
+        def zero(view: kernel.View) -> Floats:
             return np.array([1.0, 0, 0, 0, 0])
 
-        def full(_: kernel.View) -> Floats:
+        def full(view: kernel.View) -> Floats:
             return np.array([0, 0, 0, 0, 1.0])
 
         for seat in range(game.size):
@@ -133,3 +122,300 @@ def null_checks(law: person.Person, amounts: kernel.Amounts) -> dict[str, bool]:
         "Zero others' weight preserves bands and points": equal_choices,
         "Replacing peers' play preserves closed-channel probabilities": equal_probabilities,
     }
+
+
+COMPARISON_FIELDS = (
+    "estimate",
+    "lower",
+    "upper",
+    "threshold",
+    "estimate_passes",
+    "lower_passes",
+    "verdict",
+)
+INTERVAL_COLUMNS = ("Estimate", "Lower", "Upper")
+ABSOLUTE_PATH = re.compile(r"""(?<![\w:/])(?:[A-Za-z]:[\\/]|/(?!/))[^\s`"'<>|]+""")
+
+
+def public_text(text: str) -> str:
+    return ABSOLUTE_PATH.sub("[path omitted]", text)
+
+
+def cell(value: object) -> str:
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if value is None:
+        return "—"
+    return public_text(str(value)).replace("|", r"\|").replace("\n", "<br>")
+
+
+def table(title: str, columns: Sequence[str], rows: Sequence[Sequence[object]]) -> list[str]:
+    if not rows:
+        return []
+    return [
+        "",
+        f"## {title}",
+        "",
+        "| " + " | ".join(columns) + " |",
+        "| " + " | ".join("---" for _ in columns) + " |",
+        *("| " + " | ".join(map(cell, row)) + " |" for row in rows),
+    ]
+
+
+def payload_for(states: Sequence[dict[str, Any]], step: str) -> dict[str, Any]:
+    for state in states:
+        if state["step"] == step:
+            return state["payload"]
+    return {}
+
+
+def scores(held: Mapping[str, Any]) -> list[str]:
+    primary = [
+        (hypothesis.upper(), arm, *(row[key] for key in COMPARISON_FIELDS))
+        for hypothesis in ("h2", "h3")
+        for arm, row in sorted(held.get(hypothesis, {}).items())
+    ]
+    comparisons = (
+        "Hypothesis",
+        "Comparator",
+        *INTERVAL_COLUMNS,
+        "Threshold",
+        "Estimate meets threshold",
+        "Lower > 0",
+        "Comparison verdict",
+    )
+    lines = table("Gating comparisons", comparisons, primary)
+    lines.extend(
+        table(
+            "Own twin (same comparisons with alone)",
+            comparisons,
+            [row for row in primary if row[1] == "alone"],
+        )
+    )
+    lines.extend(
+        table(
+            "H2 probabilities below the scoring floor",
+            ("Arm", "Decisions"),
+            sorted(held.get("below_floor", {}).items()),
+        )
+    )
+    lines.extend(
+        table(
+            "H2 rescored with the coded-arm floor",
+            ("Comparator", *INTERVAL_COLUMNS),
+            [(arm, *row) for arm, row in sorted(held.get("h2_rescored", {}).items())],
+        )
+    )
+    lines.extend(
+        table(
+            "H3 summary differences",
+            ("Comparator", "Summary", *INTERVAL_COLUMNS),
+            [
+                (arm, summary, *row)
+                for arm, values in sorted(held.get("summaries", {}).items())
+                for summary, row in sorted(values.items())
+            ],
+        )
+    )
+    lines.extend(
+        table(
+            "H3 coverage",
+            ("Arm", "Summary", "Share"),
+            [
+                (arm, summary, value)
+                for arm, values in sorted(held.get("coverage", {}).items())
+                for summary, value in sorted(values.items())
+            ],
+        )
+    )
+    lines.extend(
+        table(
+            "Game left out",
+            ("Game", "Zoon mean", "Alone mean", "Difference", "Committed difference"),
+            [
+                (game, row["zoon"], row["alone"], row["difference"], row["committed_difference"])
+                for game, row in sorted(held.get("game_left_out", {}).items())
+            ],
+        )
+    )
+    if chance := held.get("against_chance"):
+        columns = ["Sample", *(label for label, _ in measure.BLOCKS[: len(chance["real"])])]
+        rows: list[tuple[object, ...]] = [("Observed", *chance["real"])]
+        rows.extend((index, *row) for index, row in enumerate(chance["chance"], 1))
+        lines.extend(table("When closeness arises", columns, rows))
+    return lines
+
+
+def calibration(payload: Mapping[str, Any], fitted: Mapping[str, int]) -> list[str]:
+    numbers = payload.get("recalibration", [])
+    lines = table(
+        "Fitted-number counts",
+        ("Arm", "Count"),
+        sorted({**fitted, "prompted": len(numbers), "chat": 0}.items()),
+    )
+    lines.extend(
+        table(
+            "Recalibration",
+            ("Number", "Value"),
+            list(zip(("Beta", "Shift 1", "Shift 2", "Shift 3", "Shift 4"), numbers, strict=False)),
+        )
+    )
+    lines.extend(
+        table(
+            "Disguise",
+            ("Measure", "Value"),
+            sorted(payload.get("disguise", {}).items()),
+        )
+    )
+    return lines
+
+
+def recognition(states: Sequence[dict[str, Any]]) -> list[str]:
+    latest: dict[str, Any] = next(
+        (state["payload"] for state in reversed(states) if "recall" in state["payload"]),
+        dict[str, Any](),
+    )
+    replies = {row["game"]: row for row in cast(list[dict[str, Any]], latest.get("recall", []))}
+    lines = ["", "## Recognition check", ""]
+    if "stopped_by" in latest:
+        lines.append(f"Recall stopped by: {latest['stopped_by'] or 'none'}")
+        lines.append("")
+    for game in sorted(GAMES):
+        row = replies.get(game, {})
+        response = row.get("response")
+        flagged = row.get("flagged", False)
+        lines.extend(
+            [
+                f"### {game}",
+                "",
+                f"- Status: {row.get('status', 'not asked')}",
+                f"- Flagged: {'yes' if flagged else 'no'}",
+            ]
+        )
+        if response is not None:
+            lines.extend(
+                [
+                    f"- Version: {public_text(response['version'])}",
+                    f"- Input tokens: {response['input_tokens']}",
+                    f"- Output tokens: {response['output_tokens']}",
+                    f"- Thinking tokens: {response['thinking_tokens']}",
+                    f"- Transcript line: {row['line']}",
+                    f"- Entry digest: {row['entry_digest']}",
+                ]
+            )
+        reply = public_text(response["text"]) if response else ""
+        if reply:
+            fence = "`" * max(3, 1 + max((len(x) for x in re.findall(r"`+", reply)), default=0))
+            lines.extend(["", fence, reply, fence, ""])
+        else:
+            lines.extend(["", "no reply", ""])
+    return lines
+
+
+def receipts(states: Sequence[dict[str, Any]]) -> list[str]:
+    usage: list[tuple[object, ...]] = []
+    transcripts: list[tuple[object, ...]] = []
+    logs: list[tuple[object, ...]] = []
+    for state in states:
+        step, payload = state["step"], state["payload"]
+        record = payload.get("chat", {})
+        for model, totals in ((prices.DECISION.model, payload), (chat.MODEL, record)):
+            if "calls" in totals:
+                usage.append(
+                    (
+                        step,
+                        model,
+                        totals["calls"],
+                        totals["input_tokens"],
+                        totals["output_tokens"],
+                        totals.get("thinking_tokens"),
+                        totals["spending"],
+                    )
+                )
+        for family, receipt in sorted(state["transcripts"].items()):
+            transcripts.append((step, family + " checkpoint", receipt["digest"], None))
+        for key in ("transcript", "answers", "disguise_answers"):
+            if key in payload:
+                transcripts.append((step, "decision " + key, payload[key]["digest"], None))
+        if "fit_requests" in payload:
+            transcripts.append((step, "decision fit requests", payload["fit_requests"], None))
+        if "transcript" in record:
+            receipt = record["transcript"]
+            transcripts.append((step, "chat transcript", receipt["digest"], receipt["lines"]))
+        logs.extend(
+            (step, name, value)
+            for name, value in sorted(
+                (payload.get("digests", {}) | payload.get("chat_logs", {})).items()
+            )
+        )
+    return [
+        *table(
+            "Recorded model usage",
+            (
+                "Step",
+                "Model",
+                "Calls",
+                "Input tokens",
+                "Output tokens",
+                "Thinking tokens",
+                "USD",
+            ),
+            usage,
+        ),
+        *table("Transcript digests", ("Step", "Record", "SHA-256", "Lines"), transcripts),
+        *table("Game log digests", ("Step", "Log", "SHA-256"), logs),
+    ]
+
+
+@dataclass(frozen=True)
+class Record:
+    registered: str
+    commit: str
+    differences: Mapping[str, str]
+    repairs: Sequence[dict[str, Any]]
+
+    def lines(self, states: Sequence[dict[str, Any]]) -> list[str]:
+        commits = [("Registration", self.registered)]
+        commits.extend((state["step"], state["commit"]) for state in states)
+        commits.append(("report", self.commit))
+        return [
+            *table("Commits", ("Step", "Commit"), commits),
+            *table(
+                "Repairs",
+                ("Number", "Commit", "Reason", "Changed files", "Digest"),
+                [
+                    (r["number"], r["commit"], r["reason"], ", ".join(r["files"]), r["digest"])
+                    for r in self.repairs
+                ],
+            ),
+            *table(
+                "Files differing from registration",
+                ("File", "Snapshot"),
+                sorted(self.differences.items()),
+            ),
+        ]
+
+
+def render(
+    outcome: Mapping[str, str],
+    replay: Mapping[str, str],
+    null: Mapping[str, bool],
+    states: Sequence[dict[str, Any]],
+    fitted: Mapping[str, int],
+    record: Record,
+) -> bytes:
+    lines = ["# Interaction test result", "", *render_verdicts(outcome)]
+    lines.extend(scores(payload_for(states, "held-out")))
+    lines.extend(["", "Supervision of the arms is unequal."])
+    lines.extend(calibration(payload_for(states, "calibrate"), fitted))
+    lines.extend(["", "## Null-interaction checks", ""])
+    lines.extend(
+        f"- {check}: {'passed' if passed else 'failed'}" for check, passed in sorted(null.items())
+    )
+    if replay:
+        lines.extend(["", "## Replay", ""])
+        lines.extend(f"- {check}: {status}" for check, status in sorted(replay.items()))
+    lines.extend(recognition(states))
+    lines.extend(receipts(states))
+    lines.extend(record.lines(states))
+    return ("\n".join(lines) + "\n").encode()

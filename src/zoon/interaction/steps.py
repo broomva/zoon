@@ -306,7 +306,28 @@ class Steps:
             manifest = directory / "data-manifest.json"
             laws = registered.read_fitted(directory / "fitted.json", manifest)
             amounts = registered.read_amounts(directory / "amounts.json", manifest)
-            raw = report.render(outcome, replay, report.null_checks(laws["zoon"], amounts))
+            old = self.guard.state("report")
+            repairs = self.guard.repairs
+            if old:
+                repair_count = next(
+                    (r["number"] for r in repairs if r["digest"] == old["repair"]), 0
+                )
+                repairs = repairs[:repair_count]
+            record = report.Record(
+                self.guard.registered_commit,
+                old["commit"] if old else self.guard.commit,
+                old["differences"] if old else self.guard.differences,
+                repairs,
+            )
+            raw = report.render(
+                outcome,
+                replay,
+                report.null_checks(laws["zoon"], amounts),
+                states,
+                {arm: law.candidate.count for arm, law in laws.items()},
+                record,
+            )
+            chat.protect(raw.decode())
             result = self.guard.save(
                 "report",
                 {"outcome": outcome, "digest": digest(raw)},
