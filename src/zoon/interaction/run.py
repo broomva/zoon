@@ -79,6 +79,8 @@ class Run:
     def execute(
         self, step: str = "calibrate", *, repair: str | None = None, end_chat: str | None = None
     ) -> dict[str, Any]:
+        if step == "held-out" and self.guard.mode == "stub":
+            raise clients.GuardRefusal("held-out is unavailable in stub mode")
         if step in ("closed-loop", "recall", "held-out"):
             return self.steps.execute(step, repair, end_chat)
         if end_chat is not None:
@@ -249,6 +251,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
                 raise clients.GuardRefusal("--end-chat requires closed-loop or recall")
             if not args.end_chat.strip():
                 raise clients.GuardRefusal("ending chat requires a nonempty reason")
+        if args.step == "held-out" and args.stub:
+            raise clients.GuardRefusal("held-out is unavailable in stub mode")
         storage = os.environ.get("ZOON_INTERACTION_DATA")
         runner = Run(stub=args.stub, storage=Path(storage) if storage else None)
         state = runner.execute(

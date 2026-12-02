@@ -383,3 +383,19 @@ def test_coverage_is_inclusive_and_omits_undefined_values() -> None:
     simulated = np.column_stack((grid, grid, np.full_like(grid, np.nan)))
     observed = np.array([[5, 95, np.nan], [4, 96, np.nan]])
     np.testing.assert_equal(compare.coverage(observed, simulated), [[1, 1, np.nan], [0, 0, np.nan]])
+
+
+def test_held_out_stub_is_refused_before_guarding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refuse_constructor(**kwargs: object) -> run.Run:
+        raise AssertionError("stub attempted to construct the runner")
+
+    runner = run.Run(tmp_path, stub=True)
+    monkeypatch.setattr(run, "Run", refuse_constructor)
+    assert run.main(["held-out", "--stub"]) == 1
+    error = capsys.readouterr().err
+    assert error == "GuardRefusal: held-out is unavailable in stub mode\n"
+    with pytest.raises(clients.GuardRefusal, match="held-out is unavailable in stub mode"):
+        runner.execute("held-out")
+    assert not runner.guard.directory.exists()
