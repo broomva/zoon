@@ -6,7 +6,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from itertools import combinations
-from math import log
+from math import exp, log
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -688,13 +688,43 @@ def small_decisions(groups: Sequence[data.Group]) -> dict[str, score.Decisions]:
     result: dict[str, score.Decisions] = {}
     for arm, center, sparse in zip(BANDS, (0.45, 0.23, 0.75), (2, 5, 9), strict=True):
         rows: list[list[float]] = []
+        rare = 0.012 if arm == "prompted" else 0.001
         for i, band in enumerate(chosen):
-            probability = 0.001 if i < sparse else center + 0.01 * (identity[i] % 5)
+            probability = rare if i < sparse else center + 0.01 * (identity[i] % 5)
             row = [(1 - probability) / 4] * 5
             row[band] = probability
             rows.append(row)
         result[arm] = score.Decisions(np.array(identity), np.array(chosen), np.array(rows))
     return result
+
+
+def literal_coverage(
+    groups: Sequence[data.Group], ensemble: Mapping[str, Floats]
+) -> dict[str, float]:
+    hits: list[list[bool]] = [[] for _ in range(5)]
+    for group in groups:
+        for i, observed in enumerate(literal_summaries(group)):
+            if i == 4 and group.cell in ("2-FE", "4-FE"):
+                continue
+            lower, upper = np.percentile(ensemble[group.cell][:, i], [5, 95])
+            hits[i].append(bool(lower <= observed <= upper))
+    return {
+        name: sum(flags) / len(flags) for name, flags in zip(compare.SUMMARIES, hits, strict=True)
+    }
+
+
+def literal_law_score(law: person.Person, groups: Sequence[data.Group]) -> float:
+    logs: list[float] = []
+    for group in groups:
+        game = GAMES[group.cell]
+        states = [person.State() for _ in game.endowments]
+        for row in group.rounds:
+            for seat, points in enumerate(row):
+                distribution = law.probabilities(game, seat, states[seat])
+                choice = measure.band(points, game.endowments[seat])
+                logs.append(literal_log(distribution.tolist(), choice, 0.005))
+            states = [law.update(state, game, seat, row) for seat, state in enumerate(states)]
+    return sum(logs) / len(logs)
 
 
 def test_held_out_comparisons_match_registered_values(
@@ -707,14 +737,36 @@ def test_held_out_comparisons_match_registered_values(
     for cell in GAMES:
         rows = np.array([literal_summaries(g) for g in groups if g.cell == cell])
         for arm, shift in zip(BANDS, (0.04, 0.4, 0.0), strict=True):
-            ensembles[arm][cell] = rows[np.arange(100) % len(rows)] + shift
+            spread = np.linspace(-0.008, 0.008, 100)[:, None]
+            ensembles[arm][cell] = rows[np.arange(100) % len(rows)] + shift + spread
 
     runner = run.Run(tmp_path, client=clients.StubClient("decision"))
     driver = runner.steps
     driver.prior_chat = {"status": "unusable"}
     monkeypatch.setattr(driver.guard, "state", Mock(return_value={"payload": {}}))
     monkeypatch.setattr(driver, "save", lambda: None)
-    monkeypatch.setattr(driver, "open_loop", Mock(return_value=coded["prompted"]))
+    returned = coded["prompted"]
+    responses = [
+        clients.Response(dict(zip(prompted.ANSWERS, row.tolist(), strict=True)), None, "", "", 0, 0)
+        for row in returned.probabilities
+    ]
+    driver.decision = decisions.Session(
+        tmp_path, runner.client, budget.DECISION_CAP, {"mode": "live"}
+    )
+    monkeypatch.setattr(driver.decision, "ask_many", Mock(return_value=responses))
+    shifts = (0.1, -0.2, 0.0, 0.3)
+    monkeypatch.setattr(
+        simulation, "read_recalibration", Mock(return_value=prompted.Recalibration(1.5, shifts))
+    )
+    reweighted: list[list[float]] = []
+    for row in returned.probabilities.tolist():
+        floor = [max(0.005, value) for value in row]
+        adjusted = [
+            (value / sum(floor)) ** 1.5 * exp(shift)
+            for value, shift in zip(floor, (*shifts, -sum(shifts)), strict=True)
+        ]
+        reweighted.append([value / sum(adjusted) for value in adjusted])
+    coded["prompted"] = score.Decisions(returned.group, returned.chosen, np.array(reweighted))
     monkeypatch.setattr(held_out, "read_groups", Mock(return_value=groups))
     monkeypatch.setattr(
         held_out,
@@ -722,7 +774,18 @@ def test_held_out_comparisons_match_registered_values(
         Mock(return_value={arm: coded[arm] for arm in ("zoon", "alone")}),
     )
     monkeypatch.setattr(held_out, "band_ensembles", Mock(return_value=ensembles))
-    monkeypatch.setattr(held_out, "game_left_out", Mock(return_value={}))
+    training = [
+        data.Group(group.cell, "training", group.rounds) for group in groups if group.index == "1"
+    ]
+    monkeypatch.setattr(data, "load", Mock(return_value=training))
+    fit_inputs: list[list[data.Group]] = []
+    fitted_laws = registered.read_fitted()
+
+    def fit(selected: Sequence[data.Group]) -> dict[str, person.Person]:
+        fit_inputs.append(list(selected))
+        return fitted_laws
+
+    monkeypatch.setattr(registered, "fit", fit)
     monkeypatch.setattr(held_out, "against_chance", Mock(return_value={}))
 
     h2_interval, h3_interval = score.h2_interval, score.h3_interval
@@ -754,6 +817,47 @@ def test_held_out_comparisons_match_registered_values(
             assert result["lower_passes"] is (row[1] > 0)
             assert result["verdict"] == ("passed" if arm == "alone" else "failed")
     assert payload["outcome"] == {"H2": "failed", "H3": "failed"}
+
+    for arm, floor in (("alone", 1e-9), ("prompted", 0.005)):
+        rescored = literal_h2(groups, coded["zoon"], coded[arm], 1e-9, floor)
+        assert payload["h2_rescored"][arm] == pytest.approx(rescored)
+    assert payload["below_floor"] == {
+        arm: sum(
+            row[choice] < 0.005
+            for row, choice in zip(
+                values.probabilities.tolist(), values.chosen.tolist(), strict=True
+            )
+        )
+        for arm, values in coded.items()
+    }
+    assert payload["below_floor"] == {"zoon": 2, "alone": 5, "prompted": 9}
+    for arm, ensemble in ensembles.items():
+        assert payload["coverage"][arm] == pytest.approx(literal_coverage(groups, ensemble))
+
+    assert fit_inputs == [
+        [group for group in training if group.cell != cell] for cell in sorted(GAMES)
+    ]
+    for cell in GAMES:
+        omitted = [group for group in groups if group.cell == cell]
+        expected = {arm: literal_law_score(law, omitted) for arm, law in fitted_laws.items()}
+        differences = [
+            literal_log(left, choice, 0.005) - literal_log(right, choice, 0.005)
+            for i, choice, left, right in zip(
+                coded["zoon"].group.tolist(),
+                coded["zoon"].chosen.tolist(),
+                coded["zoon"].probabilities.tolist(),
+                coded["alone"].probabilities.tolist(),
+                strict=True,
+            )
+            if groups[i].cell == cell
+        ]
+        assert payload["game_left_out"][cell] == pytest.approx(
+            {
+                **expected,
+                "difference": expected["zoon"] - expected["alone"],
+                "committed_difference": sum(differences) / len(differences),
+            }
+        )
 
 
 @pytest.mark.parametrize("threshold", [0.0052, 0.0031])
