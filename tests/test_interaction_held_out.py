@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_interaction_seal import ready, sealed_repository
-from zoon.interaction import data, guard, run, steps
+from zoon.interaction import data, guard, run, score, steps
 from zoon.pilot import clients
 
 
@@ -77,3 +77,31 @@ def test_seal_runs_under_the_lock_once_and_distinguishes_reader_faults(
         state = json.loads((runner.guard.directory / "held-out.json").read_bytes())
         assert state["status"] == "interrupted"
     assert opened == 1
+
+
+def test_coded_comparison_is_saved_before_open_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = prepared(tmp_path, monkeypatch)
+
+    def open_loop(
+        driver: steps.Steps, groups: list[data.Group], coded: dict[str, score.Decisions]
+    ) -> dict[str, object]:
+        assert len(groups) == 143
+        assert len(coded["zoon"].chosen) == 7000
+        running = driver.guard.state("held-out")
+        assert running is not None
+        assert set(running["payload"]["h2"]) == {"alone"}
+        alone = running["payload"]["h2"]["alone"]
+        expected = float((coded["zoon"].logs() - coded["alone"].logs()).mean())
+        assert alone["estimate"] == pytest.approx(expected)
+        assert alone["lower"] <= alone["upper"]
+        assert alone["threshold"] == score.H2_THRESHOLD
+        raise ValueError("open-loop interruption")
+
+    monkeypatch.setattr(steps.Steps, "open_loop", open_loop)
+    with pytest.raises(ValueError, match="open-loop interruption"):
+        runner.execute("held-out")
+    result = json.loads((runner.guard.directory / "held-out.json").read_bytes())
+    assert result["status"] == "interrupted"
+    assert set(result["payload"]["h2"]) == {"alone"}

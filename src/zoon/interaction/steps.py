@@ -256,9 +256,20 @@ class Steps:
 
     def held_out(self) -> dict[str, Any] | Outcome:
         try:
-            held_out.read_groups(self.guard)
+            groups = held_out.read_groups(self.guard)
         except data.RecordFault:
             return Outcome.RECORDS
+        coded = held_out.coded_scores(self.guard, groups)
+        alone = held_out.comparison(
+            held_out.h2_difference(groups, coded["zoon"], coded["alone"]), score.H2_THRESHOLD
+        )
+        self.payload["h2"] = {"alone": alone}
+        self.save()
+        return self.open_loop(groups, coded)
+
+    def open_loop(
+        self, groups: list[data.Group], coded: dict[str, score.Decisions]
+    ) -> dict[str, Any]:
         raise NotImplementedError("held-out scoring is incomplete")
 
     def closed_loop(self, session: chat.Session, end_chat: str | None) -> None:
