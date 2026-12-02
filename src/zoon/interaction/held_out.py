@@ -1,5 +1,6 @@
 """Inputs and scoring for the guarded held-out step."""
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import Any, TypedDict
@@ -97,14 +98,22 @@ class ReplayFault(ValueError):
 def ensemble(
     names: Sequence[str], rebuild: Callable[[str, str, int], kernel.Run]
 ) -> dict[str, Floats]:
+    def summarize(name: str, cell: str, number: int) -> Floats:
+        return compare.summaries(rebuild(name, cell, number).rounds, GAMES[cell])
+
+    return _ensemble(names, summarize)
+
+
+def _ensemble(
+    names: Sequence[str], summarize: Callable[[str, str, int], Floats]
+) -> dict[str, Floats]:
     rows: dict[str, dict[int, Floats]] = {cell: {} for cell in GAMES}
     for name in names:
         path = PurePosixPath(name)
         cell, number = path.parent.name, int(path.stem)
         if cell not in GAMES or number in rows[cell] or not 0 <= number < score.SIMULATED_GROUPS:
             raise ValueError("invalid simulated group number or game")
-        run = rebuild(name, cell, number)
-        rows[cell][number] = compare.summaries(run.rounds, GAMES[cell])
+        rows[cell][number] = summarize(name, cell, number)
     result = {cell: np.array([values[n] for n in sorted(values)]) for cell, values in rows.items()}
     score.validate_ensemble(result)
     return result
@@ -113,17 +122,27 @@ def ensemble(
 def band_ensembles(
     store: simulation.Store, payload: dict[str, Any]
 ) -> dict[str, dict[str, Floats]]:
-    def replay(name: str, cell: str, number: int) -> kernel.Run:
+    def replay_summary(name: str, cell: str, number: int) -> Floats:
         raw = store.read(name, payload["digests"][name])
         try:
-            return kernel.replay(raw)
+            run = kernel.replay(raw)
         except (ValueError, LookupError, TypeError, ArithmeticError):
             raise ReplayFault("guarded game log could not be replayed") from None
+        header = json.loads(run.log[0])
+        if (
+            header["cell"] != cell
+            or header["group"] != f"{score.SIMULATION_PREFIX}|{cell}|{number}"
+        ):
+            raise ReplayFault("guarded game log belongs to a different slot")
+        try:
+            return compare.summaries(run.rounds, GAMES[cell])
+        except Exception as error:
+            raise ReplayFault("guarded game log could not be summarized") from error
 
     arms: dict[str, dict[str, Floats]] = {}
     for arm in ("zoon", "alone", "prompted"):
         try:
-            arms[arm] = ensemble(payload["simulations"][arm], replay)
+            arms[arm] = _ensemble(payload["simulations"][arm], replay_summary)
         except ReplayFault:
             continue
     return arms

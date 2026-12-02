@@ -10,6 +10,7 @@ from math import log
 from pathlib import Path
 from time import perf_counter
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -34,7 +35,7 @@ from zoon.interaction import (
     simulation,
     steps,
 )
-from zoon.interaction.games import GAMES, ROUNDS
+from zoon.interaction.games import GAMES, ROUNDS, Game
 from zoon.interaction.measure import Floats
 from zoon.pilot import clients
 
@@ -568,7 +569,7 @@ BANDS = ("zoon", "alone", "prompted")
 
 def small_groups() -> list[data.Group]:
     stream = random.Random(843)
-    groups = []
+    groups: list[data.Group] = []
     for cell, game in GAMES.items():
         for i in range(2 + (game.size == 4)):
             rows = tuple(
@@ -684,9 +685,9 @@ def small_decisions(groups: Sequence[data.Group]) -> dict[str, score.Decisions]:
             for points, endowment in zip(row, GAMES[group.cell].endowments, strict=True):
                 identity.append(i)
                 chosen.append(measure.band(points, endowment))
-    result = {}
+    result: dict[str, score.Decisions] = {}
     for arm, center, sparse in zip(BANDS, (0.45, 0.23, 0.75), (2, 5, 9), strict=True):
-        rows = []
+        rows: list[list[float]] = []
         for i, band in enumerate(chosen):
             probability = 0.001 if i < sparse else center + 0.01 * (identity[i] % 5)
             row = [(1 - probability) / 4] * 5
@@ -711,30 +712,31 @@ def test_held_out_comparisons_match_registered_values(
     runner = run.Run(tmp_path, client=clients.StubClient("decision"))
     driver = runner.steps
     driver.prior_chat = {"status": "unusable"}
-    monkeypatch.setattr(driver.guard, "state", lambda step: {"payload": {}})
+    monkeypatch.setattr(driver.guard, "state", Mock(return_value={"payload": {}}))
     monkeypatch.setattr(driver, "save", lambda: None)
-    monkeypatch.setattr(driver, "open_loop", lambda groups, observed: coded["prompted"])
-    monkeypatch.setattr(held_out, "read_groups", lambda gate: groups)
+    monkeypatch.setattr(driver, "open_loop", Mock(return_value=coded["prompted"]))
+    monkeypatch.setattr(held_out, "read_groups", Mock(return_value=groups))
     monkeypatch.setattr(
         held_out,
         "coded_scores",
-        lambda gate, groups: {arm: coded[arm] for arm in ("zoon", "alone")},
+        Mock(return_value={arm: coded[arm] for arm in ("zoon", "alone")}),
     )
-    monkeypatch.setattr(held_out, "band_ensembles", lambda store, payload: ensembles)
-    monkeypatch.setattr(held_out, "game_left_out", lambda gate, groups, coded: {})
-    monkeypatch.setattr(held_out, "against_chance", lambda groups: {})
+    monkeypatch.setattr(held_out, "band_ensembles", Mock(return_value=ensembles))
+    monkeypatch.setattr(held_out, "game_left_out", Mock(return_value={}))
+    monkeypatch.setattr(held_out, "against_chance", Mock(return_value={}))
 
     h2_interval, h3_interval = score.h2_interval, score.h3_interval
-    monkeypatch.setattr(
-        score,
-        "h2_interval",
-        lambda differences, groups: h2_interval(differences, groups, SMALL_REPLICATES),
-    )
-    monkeypatch.setattr(
-        score,
-        "h3_interval",
-        lambda groups, arms: h3_interval(groups, arms, SMALL_REPLICATES),
-    )
+
+    def paired_scores(differences: Floats, groups: Sequence[data.Group]) -> score.Interval:
+        return h2_interval(differences, groups, SMALL_REPLICATES)
+
+    def ensemble_scores(
+        groups: Sequence[data.Group], arms: Mapping[str, Mapping[str, Floats]]
+    ) -> dict[str, score.Interval]:
+        return h3_interval(groups, arms, SMALL_REPLICATES)
+
+    monkeypatch.setattr(score, "h2_interval", paired_scores)
+    monkeypatch.setattr(score, "h3_interval", ensemble_scores)
     completed = driver.held_out()
     assert isinstance(completed, dict)
     payload = {**driver.payload, **completed}
@@ -764,3 +766,86 @@ def test_held_out_comparison_includes_threshold_and_excludes_zero(threshold: flo
     assert at_zero["estimate_passes"] is True
     assert at_zero["lower_passes"] is False
     assert at_zero["verdict"] == "failed"
+
+
+@pytest.mark.parametrize("fault", ["game", "size", "number", "summary"])
+def test_guarded_log_must_replay_into_its_own_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    runner = prepared(tmp_path, monkeypatch)
+    groups = small_groups()
+    monkeypatch.setattr(held_out, "read_groups", Mock(return_value=groups))
+    monkeypatch.setattr(steps.Steps, "open_loop", observed_scores)
+    monkeypatch.setattr(held_out, "against_chance", Mock(return_value={}))
+    monkeypatch.setattr(score, "SIMULATED_GROUPS", 4)
+    monkeypatch.setattr(score, "HALF_ENSEMBLE", 2)
+    interval = score.h3_interval
+
+    def ensemble_scores(
+        groups: Sequence[data.Group], arms: Mapping[str, Mapping[str, Floats]]
+    ) -> dict[str, score.Interval]:
+        return interval(groups, arms, SMALL_REPLICATES)
+
+    monkeypatch.setattr(score, "h3_interval", ensemble_scores)
+
+    table = registered.read_amounts()
+    payload: dict[str, Any] = {"digests": {}, "simulations": {arm: [] for arm in BANDS}}
+    damaged = "closed-loop/alone/2-FE/0.jsonl"
+    damaged_rounds: data.Rounds = ()
+
+    def probability(view: kernel.View) -> Floats:
+        return np.full(5, 0.2)
+
+    for cell, game in GAMES.items():
+        for number in range(4):
+            correct = kernel.play(
+                game, [probability] * game.size, table, 13, f"registered|{cell}|{number}"
+            )
+            for arm in BANDS:
+                name = f"closed-loop/{arm}/{cell}/{number}.jsonl"
+                output = correct
+                if name == damaged:
+                    game_cell = {"game": "2-EI", "size": "4-FE"}.get(fault, cell)
+                    log_number = 1 if fault == "number" else number
+                    other = GAMES[game_cell]
+                    output = kernel.play(
+                        other,
+                        [probability] * other.size,
+                        table,
+                        23,
+                        f"registered|{cell}|{log_number}",
+                    )
+                    damaged_rounds = kernel.replay(output.bytes).rounds
+                dest = runner.guard.storage / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(output.bytes)
+                payload["digests"][name] = guard.digest(output.bytes)
+                payload["simulations"][arm].append(name)
+    original_state = runner.guard.state
+
+    def state(step: str) -> dict[str, Any] | None:
+        original = original_state(step)
+        if step == "closed-loop":
+            assert original is not None
+            return {**original, "payload": payload}
+        return original
+
+    monkeypatch.setattr(runner.guard, "state", state)
+    summaries = compare.summaries
+
+    def reject(rows: Sequence[Sequence[int]], game: Game) -> Floats:
+        if rows == damaged_rounds:
+            if fault == "summary":
+                raise RuntimeError("invalid summary")
+            pytest.fail("a log from a different slot reached the summary")
+        return summaries(rows, game)
+
+    monkeypatch.setattr(compare, "summaries", reject)
+
+    result = runner.execute("held-out")
+    assert result["status"] == "completed"
+    assert result["payload"]["outcome"] == {"H2": "failed", "H3": "no verdict"}
+    assert set(result["payload"]["h2"]) == {"alone", "prompted"}
+    assert result["payload"]["h2"]["prompted"]["estimate"] == 0
+    assert set(result["payload"]["h3"]) == {"prompted"}
+    assert set(result["payload"]["coverage"]) == {"zoon", "prompted"}
