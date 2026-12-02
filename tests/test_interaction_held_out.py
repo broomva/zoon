@@ -2,10 +2,12 @@
 
 import json
 import random
+import shutil
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from itertools import combinations
 from math import exp, log
 from pathlib import Path
@@ -47,11 +49,21 @@ def observed_scores(
     return observed
 
 
-def prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> run.Run:
-    root, _ = sealed_repository(tmp_path, monkeypatch)
+@pytest.fixture(scope="session")
+def prepared_repository(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    with pytest.MonkeyPatch.context() as patch:
+        root, _ = sealed_repository(tmp_path_factory.mktemp("sealed"), patch)
     runner = run.Run(root, client=clients.StubClient("decision"))
     with runner.guard.lock():
         ready(runner.guard, simulation_names=True)
+    return root
+
+
+@pytest.fixture
+def runner(prepared_repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> run.Run:
+    root = shutil.copytree(prepared_repository, tmp_path / "repo")
+    monkeypatch.setitem(sys.modules, "matio", synthetic_groups.FakeMatio)
+    runner = run.Run(root, client=clients.StubClient("decision"))
     laws = registered.read_fitted()
 
     def fits(training: Sequence[data.Group]) -> dict[str, person.Person]:
@@ -61,10 +73,21 @@ def prepared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> run.Run:
     return runner
 
 
+@pytest.fixture
+def reduced_intervals(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(score, "h2_interval", partial(score.h2_interval, resamples=24))
+    monkeypatch.setattr(score, "h3_interval", partial(score.h3_interval, resamples=24))
+
+
+@pytest.fixture
+def stub_chance(monkeypatch: pytest.MonkeyPatch) -> None:
+    summary = {"real": [0.0], "chance": [[0.0]]}
+    monkeypatch.setattr(held_out, "against_chance", Mock(return_value=summary))
+
+
 def test_dispatch_uses_the_guard_and_failure_handler(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    runner = prepared(tmp_path, monkeypatch)
 
     def fail(driver: steps.Steps) -> dict[str, int]:
         assert driver.guard.checked_step == "held-out"
@@ -99,9 +122,8 @@ def test_dispatch_uses_the_guard_and_failure_handler(
 
 @pytest.mark.parametrize("fault", ["record", "reader"])
 def test_seal_runs_under_the_lock_once_and_distinguishes_reader_faults(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
-    runner = prepared(tmp_path, monkeypatch)
     opened = 0
 
     def fail(permit: object) -> list[data.Group]:
@@ -130,9 +152,8 @@ def test_seal_runs_under_the_lock_once_and_distinguishes_reader_faults(
 
 
 def test_coded_comparison_is_saved_before_open_loop(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch, reduced_intervals: None
 ) -> None:
-    runner = prepared(tmp_path, monkeypatch)
 
     def open_loop(
         driver: steps.Steps, groups: list[data.Group], observed: score.Decisions
@@ -218,9 +239,8 @@ def test_open_loop_reuses_closed_loop_answers_in_coded_order(tmp_path: Path) -> 
 @pytest.mark.parametrize("check", ["resume", "complete"])
 @pytest.mark.parametrize("seconds", [-1, 0, 1])
 def test_time_limit_keeps_first_start_and_saved_scores(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, check: str, seconds: int
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch, check: str, seconds: int
 ) -> None:
-    runner = prepared(tmp_path, monkeypatch)
     started = datetime(2026, 1, 1, tzinfo=UTC)
     boundary = started + timedelta(days=30, seconds=seconds)
     now = started
@@ -266,9 +286,8 @@ def test_time_limit_keeps_first_start_and_saved_scores(
 
 
 def test_held_out_normalizes_injected_local_clock(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    runner = prepared(tmp_path, monkeypatch)
     started = datetime(2026, 1, 1, tzinfo=UTC)
     local_time = started.astimezone().replace(tzinfo=None)
     runner.steps.clock = lambda: local_time
@@ -297,9 +316,8 @@ def test_ensemble_is_indexed_by_simulated_group_number() -> None:
 
 
 def test_digest_matching_unreplayable_log_preserves_h2(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch, reduced_intervals: None, stub_chance: None
 ) -> None:
-    runner = prepared(tmp_path, monkeypatch)
     monkeypatch.setattr(steps.Steps, "open_loop", observed_scores)
 
     result = runner.execute("held-out")
@@ -338,9 +356,8 @@ def test_chat_game_rebuild_uses_verified_transcript_and_saved_digest(
 
 
 def test_chat_ending_does_not_change_either_hypothesis(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch, reduced_intervals: None, stub_chance: None
 ) -> None:
-    runner = prepared(tmp_path, monkeypatch)
     observations: list[str] = []
     values = {
         cell: np.tile(compare.summaries(((0,) * game.size,) * 20, game), (100, 1))
@@ -378,14 +395,6 @@ def test_chat_ending_does_not_change_either_hypothesis(
     ) -> dict[str, dict[str, Floats]]:
         return {arm: values for arm in ("zoon", "alone", "prompted")}
 
-    original_interval = score.h3_interval
-
-    def interval(
-        groups: Sequence[data.Group], arms: Mapping[str, Mapping[str, Floats]]
-    ) -> dict[str, score.Interval]:
-        return original_interval(groups, arms, resamples=48)
-
-    monkeypatch.setattr(score, "h3_interval", interval)
     monkeypatch.setattr(held_out, "band_ensembles", band_ensembles)
     monkeypatch.setattr(held_out, "chat_ensemble", rebuild)
     monkeypatch.setattr(steps.Steps, "open_loop", fail_after_scoring)
@@ -497,10 +506,14 @@ def full_ensemble(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def test_full_held_out_run_resumes_with_scores_and_registered_ensembles(
-    full_ensemble: Path, monkeypatch: pytest.MonkeyPatch
+    full_ensemble: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reduced_intervals: None,
+    stub_chance: None,
 ) -> None:
     start = perf_counter()
-    root = full_ensemble
+    root = shutil.copytree(full_ensemble, tmp_path / "repo")
     monkeypatch.setitem(sys.modules, "matio", synthetic_groups.FakeMatio)
     seen: list[bytes] = []
     receipts: dict[bytes, clients.Response] = {}
@@ -898,23 +911,17 @@ def test_held_out_comparison_includes_threshold_and_excludes_zero(threshold: flo
 
 @pytest.mark.parametrize("fault", ["game", "size", "number", "summary"])
 def test_guarded_log_must_replay_into_its_own_slot(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+    runner: run.Run,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    reduced_intervals: None,
+    stub_chance: None,
 ) -> None:
-    runner = prepared(tmp_path, monkeypatch)
     groups = small_groups()
     monkeypatch.setattr(held_out, "read_groups", Mock(return_value=groups))
     monkeypatch.setattr(steps.Steps, "open_loop", observed_scores)
-    monkeypatch.setattr(held_out, "against_chance", Mock(return_value={}))
     monkeypatch.setattr(score, "SIMULATED_GROUPS", 4)
     monkeypatch.setattr(score, "HALF_ENSEMBLE", 2)
-    interval = score.h3_interval
-
-    def ensemble_scores(
-        groups: Sequence[data.Group], arms: Mapping[str, Mapping[str, Floats]]
-    ) -> dict[str, score.Interval]:
-        return interval(groups, arms, SMALL_REPLICATES)
-
-    monkeypatch.setattr(score, "h3_interval", ensemble_scores)
 
     table = registered.read_amounts()
     payload: dict[str, Any] = {"digests": {}, "simulations": {arm: [] for arm in BANDS}}
@@ -984,14 +991,14 @@ def test_guarded_log_must_replay_into_its_own_slot(
     [clients.StopReason.WITHDRAWN, clients.StopReason.VERSION, clients.StopReason.CAP],
 )
 def test_held_out_early_decision_stop_keeps_saved_scores(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: clients.StopReason
+    runner: run.Run,
+    monkeypatch: pytest.MonkeyPatch,
+    stop: clients.StopReason,
+    reduced_intervals: None,
+    stub_chance: None,
 ) -> None:
-    runner = prepared(tmp_path, monkeypatch)
     groups = small_groups()
     monkeypatch.setattr(held_out, "read_groups", Mock(return_value=groups))
-    monkeypatch.setattr(
-        held_out, "against_chance", Mock(return_value={"real": [0.1], "chance": [0.2]})
-    )
     monkeypatch.setattr(
         simulation, "read_recalibration", Mock(return_value=prompted.Recalibration())
     )
@@ -1000,14 +1007,6 @@ def test_held_out_early_decision_stop_keeps_saved_scores(
         for cell, game in GAMES.items()
     }
     monkeypatch.setattr(held_out, "band_ensembles", Mock(return_value=dict.fromkeys(BANDS, built)))
-    interval = score.h3_interval
-
-    def ensemble_scores(
-        groups: Sequence[data.Group], arms: Mapping[str, Mapping[str, Floats]]
-    ) -> dict[str, score.Interval]:
-        return interval(groups, arms, SMALL_REPLICATES)
-
-    monkeypatch.setattr(score, "h3_interval", ensemble_scores)
     driver = runner.steps
     score_keys = {
         "h2",

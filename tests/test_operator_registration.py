@@ -54,8 +54,12 @@ PINNED = (
         "eligibility of the flag on the next attempt for each answer.\n"
     ),
     (
-        "| `src/zoon/interaction/steps.py` | Existing today | Closed-loop, recall an"
-        "d operator chat endings |"
+        "| `src/zoon/interaction/steps.py` | Existing today | "
+        "Closed-loop, recall, held-out and operator chat endings |"
+    ),
+    (
+        "| `src/zoon/interaction/held_out.py` | Existing today | "
+        "Guarded held-out inputs, scoring and diagnostics |"
     ),
     (
         "| `interaction/chat-requests/` | Existing today | Committed chat request fi"
