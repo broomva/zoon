@@ -3,10 +3,23 @@
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from tests.test_interaction_seal import ready, sealed_repository
-from zoon.interaction import data, guard, run, score, steps
+from zoon.interaction import (
+    budget,
+    data,
+    decisions,
+    guard,
+    held_out,
+    prompted,
+    registered,
+    run,
+    score,
+    simulation,
+    steps,
+)
 from zoon.pilot import clients
 
 
@@ -85,14 +98,15 @@ def test_coded_comparison_is_saved_before_open_loop(
     runner = prepared(tmp_path, monkeypatch)
 
     def open_loop(
-        driver: steps.Steps, groups: list[data.Group], coded: dict[str, score.Decisions]
-    ) -> dict[str, object]:
+        driver: steps.Steps, groups: list[data.Group], observed: score.Decisions
+    ) -> score.Decisions:
         assert len(groups) == 143
-        assert len(coded["zoon"].chosen) == 7000
+        assert len(observed.chosen) == 7000
         running = driver.guard.state("held-out")
         assert running is not None
         assert set(running["payload"]["h2"]) == {"alone"}
         alone = running["payload"]["h2"]["alone"]
+        coded = held_out.coded_scores(driver.guard, groups)
         expected = float((coded["zoon"].logs() - coded["alone"].logs()).mean())
         assert alone["estimate"] == pytest.approx(expected)
         assert alone["lower"] <= alone["upper"]
@@ -105,3 +119,45 @@ def test_coded_comparison_is_saved_before_open_loop(
     result = json.loads((runner.guard.directory / "held-out.json").read_bytes())
     assert result["status"] == "interrupted"
     assert set(result["payload"]["h2"]) == {"alone"}
+
+
+def test_open_loop_reuses_closed_loop_answers_in_coded_order(tmp_path: Path) -> None:
+    calls: list[bytes] = []
+
+    class Replies(clients.StubClient):
+        def ask(self, request: clients.Request) -> clients.Response:
+            calls.append(clients.canonical(request))
+            return super().ask(request)
+
+    session = decisions.Session(
+        tmp_path, Replies("decision"), budget.DECISION_CAP, {"mode": "live"}
+    )
+    groups = [
+        data.Group("2-FE", "0", ((0, 1), (2, 0))),
+        data.Group("2-FE", "1", ((1, 0), (0, 2))),
+    ]
+    law = registered.read_fitted()["zoon"]
+    coded = score.coded(law, groups)
+    recalibration = prompted.Recalibration(1.7, (0.5, -0.4, 0.1, 0.2))
+    view = prompted.training_view(groups[0], 0, 1)
+    closed = simulation.Prompted(session, recalibration)(view)
+    reused = calls[0]
+
+    actual = held_out.prompted_scores(groups, coded, session, recalibration)
+    assert calls.count(reused) == 1
+    assert len(calls) == 6
+    assert np.array_equal(actual.group, coded.group)
+    assert np.array_equal(actual.chosen, coded.chosen)
+    np.testing.assert_allclose(actual.probabilities[0], closed)
+    np.testing.assert_allclose(actual.probabilities[4], closed)
+    for i, group in enumerate(groups):
+        for r in range(1, 3):
+            for seat in range(2):
+                request = prompted.request(prompted.training_view(group, seat, r))
+                response = clients.StubClient("decision").ask(request)
+                expected = recalibration.apply(
+                    np.array([response.probabilities[answer] for answer in prompted.ANSWERS])
+                )
+                np.testing.assert_allclose(
+                    actual.probabilities[4 * i + 2 * (r - 1) + seat], expected
+                )

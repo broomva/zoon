@@ -265,12 +265,23 @@ class Steps:
         )
         self.payload["h2"] = {"alone": alone}
         self.save()
-        return self.open_loop(groups, coded)
+        baseline = self.open_loop(groups, coded["zoon"])
+        prompted_comparison = held_out.comparison(
+            held_out.h2_difference(groups, coded["zoon"], baseline), score.H2_THRESHOLD
+        )
+        return {
+            "h2": {"alone": alone, "prompted": prompted_comparison},
+            "outcome": {
+                "H2": score.hypothesis_verdict(alone["verdict"], prompted_comparison["verdict"]),
+                "H3": "no verdict",
+            },
+        }
 
-    def open_loop(
-        self, groups: list[data.Group], coded: dict[str, score.Decisions]
-    ) -> dict[str, Any]:
-        raise NotImplementedError("held-out scoring is incomplete")
+    def open_loop(self, groups: list[data.Group], observed: score.Decisions) -> score.Decisions:
+        if self.decision is None:
+            raise clients.GuardRefusal("a guarded decision session is required")
+        recalibration = simulation.read_recalibration(self.guard)
+        return held_out.prompted_scores(groups, observed, self.decision, recalibration)
 
     def closed_loop(self, session: chat.Session, end_chat: str | None) -> None:
         if self.decision is None:

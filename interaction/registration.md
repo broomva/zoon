@@ -481,7 +481,9 @@ In the closed loop, the simulated history is rendered by the same code. Identica
 requests are deduplicated by the canonical request before dispatch; the transcript
 answers each distinct request once, and its answer is used for every identical
 request. Apply the recalibration fitted on the 512 training decisions and let the kernel draw the band and points. The model has
-no memory beyond the supplied history. The coded arms fit all training groups;
+no memory beyond the supplied history.
+The open loop uses the same canonical request identity, so identical requests share one
+recorded answer, including requests already answered in `closed-loop`. The coded arms fit all training groups;
 `prompted` fits only this recalibration subsample. Supervision is unequal.
 
 ## Files that are part of this registration
