@@ -201,7 +201,7 @@ class Steps:
                     )
                 self.save()
                 if session is None:
-                    self.held_out()
+                    self.payload.update(self.held_out())
                 else:
                     (self.closed_loop if step == "closed-loop" else self.recall)(session, end_chat)
                 return self.save("completed")
@@ -246,7 +246,7 @@ class Steps:
                     raise clients.StepFailure("could not persist decision transcript") from None
                 raise
 
-    def held_out(self) -> None:
+    def held_out(self) -> dict[str, Any]:
         raise NotImplementedError("held-out scoring is incomplete")
 
     def closed_loop(self, session: chat.Session, end_chat: str | None) -> None:

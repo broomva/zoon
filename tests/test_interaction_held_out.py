@@ -23,9 +23,10 @@ def test_dispatch_uses_the_guard_and_failure_handler(
 ) -> None:
     runner = prepared(tmp_path, monkeypatch)
 
-    def fail(driver: steps.Steps) -> None:
+    def fail(driver: steps.Steps) -> dict[str, int]:
         assert driver.guard.checked_step == "held-out"
-        assert driver.guard.state("held-out")["status"] == "running"  # type: ignore[index]
+        running = driver.guard.state("held-out")
+        assert running is not None and running["status"] == "running"
         driver.payload["diagnostic"] = 7
         raise ValueError("synthetic failure")
 
@@ -38,8 +39,9 @@ def test_dispatch_uses_the_guard_and_failure_handler(
     assert state["status"] == "interrupted"
     assert state["payload"]["diagnostic"] == 7
 
-    monkeypatch.setattr(steps.Steps, "held_out", lambda self: None)
+    monkeypatch.setattr(steps.Steps, "held_out", lambda self: {"diagnostic": 8})
     assert run.main(["held-out"]) == 0
     assert "held-out = completed" in capsys.readouterr().out
+    assert json.loads(path.read_bytes())["payload"]["diagnostic"] == 8
     assert run.main(["held-out"]) == 1
     assert "completed calling step cannot be repeated" in capsys.readouterr().err
