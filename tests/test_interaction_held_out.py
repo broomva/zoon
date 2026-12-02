@@ -5,6 +5,8 @@ import random
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from itertools import combinations
+from math import log
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -557,3 +559,208 @@ def test_full_held_out_run_resumes_with_scores_and_registered_ensembles(
                     below += counts[cell]
     assert result["below_floor"]["prompted"] == below
     print(f"Interrupted and resumed the full guarded step in {perf_counter() - start:.1f}s.")
+
+
+# Small paired scoring case with independently computed expectations.
+SMALL_REPLICATES = 17
+BANDS = ("zoon", "alone", "prompted")
+
+
+def small_groups() -> list[data.Group]:
+    stream = random.Random(843)
+    groups = []
+    for cell, game in GAMES.items():
+        for i in range(2 + (game.size == 4)):
+            rows = tuple(
+                tuple(stream.randint(0, endowment) * i // 2 for endowment in game.endowments)
+                for _ in range(20)
+            )
+            groups.append(data.Group(cell, str(i), rows))
+    stream.shuffle(groups)
+    return groups
+
+
+def literal_summaries(group: data.Group) -> list[float]:
+    game = GAMES[group.cell]
+    shares = [
+        [points / endowment for points, endowment in zip(row, game.endowments, strict=True)]
+        for row in group.rounds
+    ]
+    seats = game.size
+    pairs = list(combinations(range(seats), 2))
+    level = sum(map(sum, shares)) / (20 * seats)
+    apart = sum(abs(row[i] - row[j]) for row in shares for i, j in pairs) / (20 * len(pairs))
+    trend = (sum(map(sum, shares[-5:])) - sum(map(sum, shares[:5]))) / (5 * seats)
+    movement = sum(
+        abs(shares[r][seat] - shares[r - 1][seat]) for r in range(1, 20) for seat in range(seats)
+    ) / (19 * seats)
+    half = seats // 2
+    gap = (
+        float("nan")
+        if group.cell in ("2-FE", "4-FE")
+        else sum(sum(row[:half]) - sum(row[half:]) for row in shares) / (20 * half)
+    )
+    return [level, apart, trend, movement, gap]
+
+
+def literal_log(probabilities: Sequence[float], chosen: int, floor: float) -> float:
+    weights = [max(floor, value) for value in probabilities]
+    return log(weights[chosen] / sum(weights))
+
+
+def literal_h2(
+    groups: Sequence[data.Group],
+    left: score.Decisions,
+    right: score.Decisions,
+    left_floor: float = 0.005,
+    right_floor: float = 0.005,
+) -> list[float]:
+    rng = np.random.default_rng(20261120)
+    count = len(left.chosen)
+    means: dict[int, float] = {}
+    for i in range(len(groups)):
+        rows = [
+            literal_log(a.tolist(), int(choice), left_floor)
+            - literal_log(b.tolist(), int(choice), right_floor)
+            for group, choice, a, b in zip(
+                left.group, left.chosen, left.probabilities, right.probabilities, strict=True
+            )
+            if group == i
+        ]
+        means[i] = sum(rows) / len(rows)
+    estimate = 0.0
+    values = [0.0] * SMALL_REPLICATES
+    for cell in sorted(GAMES):
+        ordered = sorted(
+            (i for i, g in enumerate(groups) if g.cell == cell), key=lambda i: groups[i].index
+        )
+        n = len(ordered)
+        weight = n * 20 * GAMES[cell].size / count
+        estimate += weight * sum(means[i] for i in ordered) / n
+        draws = rng.integers(0, n, size=(SMALL_REPLICATES, n - 1))
+        for r, selection in enumerate(draws):
+            values[r] += weight * sum(means[ordered[i]] for i in selection) / (n - 1)
+    return [estimate, *np.percentile(values, [2.5, 97.5]).tolist()]
+
+
+def literal_h3(
+    groups: Sequence[data.Group],
+    zoon: Mapping[str, Floats],
+    other: Mapping[str, Floats],
+) -> list[float]:
+    def fair(values: list[float], actual: list[float]) -> float:
+        n = len(values)
+        distance = sum(abs(x - y) for x in values for y in actual) / (n * len(actual))
+        pairs = sum(abs(x - y) for x, y in combinations(values, 2))
+        return distance - pairs / (n * (n - 1))
+
+    rng = np.random.default_rng(20261120)
+    defined = sum(g.cell not in ("2-FE", "4-FE") for g in groups)
+    totals = [0.0] * (SMALL_REPLICATES + 1)
+    for cell in sorted(GAMES):
+        observed = [
+            literal_summaries(g) for g in sorted(groups, key=lambda g: g.index) if g.cell == cell
+        ]
+        n = len(observed)
+        humans = rng.integers(0, n, size=(SMALL_REPLICATES, n - 1)).tolist()
+        halves = [rng.permutation(100)[:50].tolist() for _ in humans]
+        for r, (human, simulated) in enumerate(
+            zip([list(range(n)), *humans], [list(range(100)), *halves], strict=True)
+        ):
+            for s in range(4 if cell in ("2-FE", "4-FE") else 5):
+                actual = [observed[i][s] for i in human]
+                difference = fair(other[cell][simulated, s].tolist(), actual) - fair(
+                    zoon[cell][simulated, s].tolist(), actual
+                )
+                totals[r] += difference * n / (defined if s == 4 else len(groups)) / 5
+    return [totals[0], *np.percentile(totals[1:], [2.5, 97.5]).tolist()]
+
+
+def small_decisions(groups: Sequence[data.Group]) -> dict[str, score.Decisions]:
+    identity: list[int] = []
+    chosen: list[int] = []
+    for i, group in enumerate(groups):
+        for row in group.rounds:
+            for points, endowment in zip(row, GAMES[group.cell].endowments, strict=True):
+                identity.append(i)
+                chosen.append(measure.band(points, endowment))
+    result = {}
+    for arm, center, sparse in zip(BANDS, (0.45, 0.23, 0.75), (2, 5, 9), strict=True):
+        rows = []
+        for i, band in enumerate(chosen):
+            probability = 0.001 if i < sparse else center + 0.01 * (identity[i] % 5)
+            row = [(1 - probability) / 4] * 5
+            row[band] = probability
+            rows.append(row)
+        result[arm] = score.Decisions(np.array(identity), np.array(chosen), np.array(rows))
+    return result
+
+
+def test_held_out_comparisons_match_registered_values(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    groups = small_groups()
+    coded = small_decisions(groups)
+    ensembles: dict[str, dict[str, Floats]] = {arm: {} for arm in BANDS}
+    for cell in GAMES:
+        rows = np.array([literal_summaries(g) for g in groups if g.cell == cell])
+        for arm, shift in zip(BANDS, (0.04, 0.4, 0.0), strict=True):
+            ensembles[arm][cell] = rows[np.arange(100) % len(rows)] + shift
+
+    runner = run.Run(tmp_path, client=clients.StubClient("decision"))
+    driver = runner.steps
+    driver.prior_chat = {"status": "unusable"}
+    monkeypatch.setattr(driver.guard, "state", lambda step: {"payload": {}})
+    monkeypatch.setattr(driver, "save", lambda: None)
+    monkeypatch.setattr(driver, "open_loop", lambda groups, observed: coded["prompted"])
+    monkeypatch.setattr(held_out, "read_groups", lambda gate: groups)
+    monkeypatch.setattr(
+        held_out,
+        "coded_scores",
+        lambda gate, groups: {arm: coded[arm] for arm in ("zoon", "alone")},
+    )
+    monkeypatch.setattr(held_out, "band_ensembles", lambda store, payload: ensembles)
+    monkeypatch.setattr(held_out, "game_left_out", lambda gate, groups, coded: {})
+    monkeypatch.setattr(held_out, "against_chance", lambda groups: {})
+
+    h2_interval, h3_interval = score.h2_interval, score.h3_interval
+    monkeypatch.setattr(
+        score,
+        "h2_interval",
+        lambda differences, groups: h2_interval(differences, groups, SMALL_REPLICATES),
+    )
+    monkeypatch.setattr(
+        score,
+        "h3_interval",
+        lambda groups, arms: h3_interval(groups, arms, SMALL_REPLICATES),
+    )
+    completed = driver.held_out()
+    assert isinstance(completed, dict)
+    payload = {**driver.payload, **completed}
+    for arm in ("alone", "prompted"):
+        expected = (
+            literal_h2(groups, coded["zoon"], coded[arm]),
+            literal_h3(groups, ensembles["zoon"], ensembles[arm]),
+        )
+        for key, threshold, row in zip(("h2", "h3"), (0.0052, 0.0031), expected, strict=True):
+            result = payload[key][arm]
+            assert [result["estimate"], result["lower"], result["upper"]] == pytest.approx(row)
+            assert (result["estimate"] > 0) is (arm == "alone")
+            assert result["threshold"] == threshold
+            assert result["estimate_passes"] is (row[0] >= threshold)
+            assert result["lower_passes"] is (row[1] > 0)
+            assert result["verdict"] == ("passed" if arm == "alone" else "failed")
+    assert payload["outcome"] == {"H2": "failed", "H3": "failed"}
+
+
+@pytest.mark.parametrize("threshold", [0.0052, 0.0031])
+def test_held_out_comparison_includes_threshold_and_excludes_zero(threshold: float) -> None:
+    at_threshold = held_out.comparison(np.array([threshold, 0.001, 0.01]), threshold)
+    assert at_threshold["estimate_passes"] is True
+    assert at_threshold["lower_passes"] is True
+    assert at_threshold["verdict"] == "passed"
+    at_zero = held_out.comparison(np.array([threshold, 0.0, 0.01]), threshold)
+    assert at_zero["estimate_passes"] is True
+    assert at_zero["lower_passes"] is False
+    assert at_zero["verdict"] == "failed"

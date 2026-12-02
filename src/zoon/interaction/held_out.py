@@ -58,14 +58,17 @@ class Comparison(TypedDict):
 
 def comparison(row: Floats, threshold: float) -> Comparison:
     estimate, lower, upper = map(float, row)
+    score.finite(np.array([estimate, lower, threshold]))
+    estimate_passes = estimate >= threshold
+    lower_passes = lower > 0
     return {
         "estimate": estimate,
         "lower": lower,
         "upper": upper,
         "threshold": threshold,
-        "estimate_passes": estimate >= threshold,
-        "lower_passes": lower > 0,
-        "verdict": score.comparison_verdict(estimate, lower, threshold),
+        "estimate_passes": estimate_passes,
+        "lower_passes": lower_passes,
+        "verdict": "passed" if estimate_passes and lower_passes else "failed",
     }
 
 
