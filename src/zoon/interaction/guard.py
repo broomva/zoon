@@ -27,6 +27,7 @@ from zoon.pilot.run import digest, encoded, git, verify_data
 
 ORDER = ("calibrate", "closed-loop", "recall", "held-out", "report")
 TAG = "registered-interaction"
+RESULT_PATH = "docs/interaction/result.md"
 SCHEMA = 1
 _AUTHORITY = object()
 
@@ -338,6 +339,13 @@ class Guard:
         )
 
     def _checkout(self, repair: str | None) -> None:
+        try:
+            result_mode = (self.root / RESULT_PATH).lstat().st_mode
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(result_mode):
+                raise clients.GuardRefusal("report output must be a regular file or absent")
         self.commit = git(self.root, "rev-parse", "HEAD")
         binding = self.binding()
         try:

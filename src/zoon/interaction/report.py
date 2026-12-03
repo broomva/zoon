@@ -10,10 +10,9 @@ import numpy as np
 
 from zoon.interaction import chat, decisions, kernel, measure, person, prompted, score, simulation
 from zoon.interaction.games import GAMES
+from zoon.interaction.guard import RESULT_PATH as RESULT_PATH
 from zoon.interaction.measure import Floats
 from zoon.pilot import clients, prices
-
-RESULT_PATH = "docs/interaction/result.md"
 
 
 def verdicts(

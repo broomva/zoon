@@ -141,6 +141,28 @@ def test_report_refuses_a_different_untracked_file(runner: run.Run) -> None:
         runner.execute("report")
 
 
+@pytest.mark.parametrize("step", ["calibrate", "report"])
+@pytest.mark.parametrize("kind", ["directory", "symlink"])
+def test_guard_refuses_a_nonregular_result_path(runner: run.Run, step: str, kind: str) -> None:
+    if step == "report":
+        save_prior(runner, terminal="calibrate")
+    gate = runner.guard
+    path = gate.root / report.RESULT_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "directory":
+        path.mkdir()
+        (path / "nested.md").write_text("Hidden content")
+    else:
+        path.symlink_to("absent.md")
+    binding = gate.binding()
+    with pytest.raises(
+        clients.GuardRefusal, match="report output must be a regular file or absent"
+    ):
+        runner.execute(step)
+    assert gate.binding() == binding
+    assert not (gate.directory / f"{step}.json").exists()
+
+
 @pytest.mark.parametrize("repair", [None, "Restore execution"])
 def test_report_retries_after_failed_atomic_replace(
     runner: run.Run, monkeypatch: pytest.MonkeyPatch, repair: str | None
