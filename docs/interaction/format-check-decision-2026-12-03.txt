@@ -1,0 +1,4 @@
+[smoke 2-AI-type-0-round-1.json] version = jev-1.14.0 | probabilities = [0.38, 0.12, 0.13, 0.13, 0.24] | sum before division = 1.0 | input tokens = 783 | output tokens = 71 | USD = 0.00003289
+[smoke 2-AI-type-0-round-20.json] version = jev-1.14.0 | probabilities = [0.06, 0.18, 0.09, 0.62, 0.05] | sum before division = 1.0 | input tokens = 2136 | output tokens = 77 | USD = 0.00008971
+[smoke 4-AI-type-0-round-1.json] version = jev-1.14.0 | probabilities = [0.4, 0.13, 0.1, 0.11, 0.26] | sum before division = 1.0 | input tokens = 771 | output tokens = 71 | USD = 0.00003238
+[smoke 4-AI-type-0-round-20.json] version = jev-1.14.0 | probabilities = [0.09, 0.29, 0.43, 0.15, 0.04] | sum before division = 1.0 | input tokens = 2213 | output tokens = 79 | USD = 0.00009295
