@@ -31,6 +31,7 @@ from zoon.interaction import (
     steps,
 )
 from zoon.interaction.games import GAMES
+from zoon.interaction.measure import Floats
 from zoon.pilot import clients
 
 
@@ -286,6 +287,10 @@ def save_band_result(
     game = GAMES["2-FE"]
     monkeypatch.setattr(score, "SIMULATED_GROUPS", 1)
     monkeypatch.setattr(simulation, "GAMES", {game.cell: game})
+
+    def uniform(view: kernel.View) -> Floats:
+        return np.full(5, 0.2)
+
     with gate.lock():
         gate.before("calibrate")
         gate.save(
@@ -306,7 +311,7 @@ def save_band_result(
             agent = (
                 simulation.Prompted(session, calibration)
                 if arm == "prompted" and fault != "closed prompted"
-                else lambda _: np.full(5, 0.2)
+                else uniform
             )
             opened = arm != "alone"
             if (fault, arm) in (("wrong arm", "alone"), ("closed prompted", "prompted")):
@@ -456,7 +461,7 @@ def test_prompted_matches_checks_each_late_intent(delta: float | None, matches: 
         dict(zip(prompted.ANSWERS, used.tolist(), strict=True)), None, "", "decision", 2, 1
     )
 
-    def agent(view: kernel.View) -> report.Floats:
+    def agent(view: kernel.View) -> Floats:
         request = simulation.decision_request(view)
         key = decisions.request_key(request)
         expected = calibration.apply(used)
