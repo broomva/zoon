@@ -4,7 +4,7 @@ import json
 from importlib import import_module
 from typing import Any
 
-from zoon import lab
+from zoon import audience, lab
 from zoon.lab.questions import QUESTIONS
 from zoon.lab.report import Report, experiment_report
 from zoon.lab.simulation import SCOPE
@@ -53,6 +53,25 @@ def ask(
     return _answer(experiment_report(QUESTIONS[name], result))
 
 
+def react_example() -> dict[str, Any]:
+    """Return an example scenario object for react, to edit."""
+    return {"scenario": audience.EXAMPLE.to_dict(), "scales": sorted(audience.SCALES)}
+
+
+def react(scenario: dict[str, Any], model: str = "haiku") -> dict[str, Any]:
+    """Show variants of an announcement or product to simulated people and compare reactions.
+
+    The scenario object holds: name; variants (label to text, one to six); audience (a list
+    of name, who, share and ages); scale (purchase, try, support or share, or five labels
+    with a question); and optionally question, setting, people, seed and traits. This asks
+    a language model through the local claude command and takes about a minute. The reply
+    is a model's guess at reactions, not a measurement of real people.
+    """
+    study = audience.run(audience.Scenario.from_dict(scenario), audience.ClaudeCLI(model))
+    summary = study.summary()
+    return {"result": summary, "text": audience.text(summary)}
+
+
 def main() -> None:
     try:
         server_type = import_module("mcp.server").MCPServer
@@ -61,7 +80,7 @@ def main() -> None:
             raise
         raise SystemExit(f"Install zoon[mcp] to run the MCP server.\n{SCOPE}") from error
     server = server_type("zoon-lab")
-    for tool in (list_games, simulate, compare, sweep, ask):
+    for tool in (list_games, simulate, compare, sweep, ask, react_example, react):
         server.add_tool(tool)
     server.run("stdio")
 

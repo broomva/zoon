@@ -148,6 +148,8 @@ def test_mcp_stdio_when_extra_is_installed() -> None:
                 "compare",
                 "sweep",
                 "ask",
+                "react_example",
+                "react",
             }
             response = await client.call_tool("simulate", {"scenario": {"groups": 2}})
             assert not response.is_error
