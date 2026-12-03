@@ -42,7 +42,8 @@ TEXT = " ".join(REGISTRATION.split())
 # Dates and version identifiers are single tokens, as are scientific literals.
 NUMBER = re.compile(
     r"\d{4}-\d{2}-\d{2}|\d+(?:\.\d+){2,}|"
-    r"\d+(?:[,_]\d+)*(?:\.\d+)?(?:e[+-]?\d+)?"
+    r"\d+(?:[,_]\d+)*(?:\.\d+)?(?:e[+-]?\d+)?",
+    re.ASCII,
 )
 
 
@@ -84,6 +85,20 @@ def type_zero_seats(cell: str) -> Iterable[int]:
     return (seat + 1 for seat in range(game.size) if measure.seat_type(game, seat) == 0)
 
 
+def coverage_percentiles() -> tuple[int, int]:
+    lower, upper, _axis = literal_in(compare.coverage, "np.percentile(simulated, [5, 95], axis=0)")
+    return int(lower), int(upper)
+
+
+def display_first_round() -> int:
+    # The kernel starts at the first index of range(ROUNDS). The prose is one-based,
+    # like the displayed request headings. The initial person state has no traces.
+    literal_in(kernel.play, "range(ROUNDS)")
+    literal_in(person.Person.probabilities, "c.phase_size if state.seen else 0")
+    assert not person.State().seen and not person.State().traces
+    return int(literal_in(prompted.request, "enumerate(view.history, 1)")[0])
+
+
 def rows() -> Iterable[Row]:
     setup = person.fit_setup(registered.FORMS["zoon"])
     minimum = 1 + (measure.BANDS - 1) * score.SCORING_FLOOR
@@ -109,9 +124,8 @@ def rows() -> Iterable[Row]:
     literal_in(kernel.uniform, "hashlib.sha256")
     literal_in(chat.replay_transcript, "hashlib.sha256")
     last, first = map(int, literal_in(compare.summaries, "shares[-5:].mean() - shares[:5].mean()"))
-    coverage_low, coverage_high, _axis = map(
-        int, literal_in(compare.coverage, "np.percentile(simulated, [5, 95], axis=0)")
-    )
+    coverage_low, coverage_high = coverage_percentiles()
+    first_round = display_first_round()
     decision_tolerance, _rounding_slack = literal_in(decisions.LiveClient.recorded, "0.05 + 1e-12")
 
     return (
@@ -131,7 +145,7 @@ def rows() -> Iterable[Row]:
         Row("below 0.005 / 1.02", (score.SCORING_FLOOR, minimum)),
         Row("floored at 0.005 and", (score.SCORING_FLOOR,)),
         Row("FLOOR = 1e-9", (score.RESCORING_FLOOR,)),
-        Row("was below 0.005 before this scoring floor", (score.SCORING_FLOOR,)),
+        Row("was below 0.005 before", (score.SCORING_FLOOR,), 2),
         Row("R = 10_000", (score.RESAMPLES,)),
         Row("rng = numpy.random.default_rng(20261120)", (score.SEED,), 2),
         Row("idx[g] = rng.integers(0, n_g, size=(R, n_g - 1))", (0, score.HUMAN_DEFICIT)),
@@ -143,7 +157,7 @@ def rows() -> Iterable[Row]:
         Row("Exactly 0.0052 passes", (score.H2_THRESHOLD,)),
         Row("0.0209 with interval 0.0133 to 0.0281", power.EXPECTED_H2),
         Row("gives 0.0253", (power.EXPECTED_RESCORE,)),
-        Row("simulates 100 groups per game from round 1", (score.SIMULATED_GROUPS, 1)),
+        Row("simulates 100 groups per game from round 1", (score.SIMULATED_GROUPS, first_round)),
         Row("arm's 100 simulated groups", (score.SIMULATED_GROUPS,)),
         Row("all 100 simulated groups per arm and game", (score.SIMULATED_GROUPS,)),
         Row("all 100 simulated groups, which equals", (score.SIMULATED_GROUPS,)),
@@ -177,7 +191,7 @@ def rows() -> Iterable[Row]:
         ),
         Row("FIRST_CUT = 0", (person.FIRST_CUT,)),
         Row("others' traces, centred at 0.5", literal_in(person.Person.probabilities, "0.5")),
-        Row("Round 1 has no trace features", (1,)),
+        Row("Round 1 has no trace features", (first_round,)),
         Row("RIDGE = 0.01", (person.RIDGE,)),
         Row("trace fractions at 0.5", (setup.starts[0][-1],)),
         Row("LOG_GAP_LIMIT = 8", (person.LOG_GAP_LIMIT,)),
@@ -188,8 +202,8 @@ def rows() -> Iterable[Row]:
         Row("`1e-3`", (registered.PROBABILITY_TOLERANCE,), 2),
         Row("zero is band 0", (measure.band(0, 12),)),
         Row("whole endowment is band 4", (measure.band(12, 12),)),
-        Row("is band 1; above one third", (measure.band(4, 12),)),
-        Row("is band 2; above two thirds", (measure.band(8, 12),)),
+        Row("is band 1; above", (measure.band(4, 12),)),
+        Row("is band 2; above", (measure.band(8, 12),)),
         Row("below one is band 3", (measure.band(11, 12),)),
         Row(
             "Bands 0 and 4 give zero and the endowment", (measure.band(0, 12), measure.band(12, 12))
@@ -262,10 +276,9 @@ def rows() -> Iterable[Row]:
         Row("`1e-12` in every component", literal_in(report.prompted_matches, "1e-12")),
         Row("the 100 registered groups", (score.SIMULATED_GROUPS,)),
         Row("For group 0 of each game", literal_in(report.null_checks, "'|0'")),
-        Row("below 0.005 before the H2 floor", (score.SCORING_FLOOR, 2)),
         Row("central 90% of that arm", (coverage_high - coverage_low,)),
         Row("Coverage is the central 90%", (coverage_high - coverage_low,)),
-        Row("95th percentiles", (coverage_high,)),
+        Row("the fifth and 95th percentiles", (coverage_high,)),
         Row("prompted.DISGUISE = 10", (prompted.DISGUISE,)),
         Row("0.5 * sum(abs(p_disguised - p_original))", literal_in(run.Run.calibrate, "0.5")),
         Row("the same 0.005 floor", (score.SCORING_FLOOR,)),
@@ -327,24 +340,107 @@ def counts() -> Iterable[Row]:
 
 # Some registered quantities are spelled out rather than written as digits.
 WORD_NUMBERS = {
-    "zero": 0,
-    "one": 1,
-    "two": 2,
-    "three": 3,
-    "four": 4,
-    "five": 5,
-    "eight": 8,
-    "ten": 10,
-    "eleven": 11,
-    "seven": 7,
+    **dict(
+        zip(
+            (
+                "zero",
+                "one",
+                "two",
+                "three",
+                "four",
+                "five",
+                "six",
+                "seven",
+                "eight",
+                "nine",
+                "ten",
+                "eleven",
+                "twelve",
+            ),
+            range(13),
+            strict=True,
+        )
+    ),
+    **dict(
+        zip(
+            ("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"),
+            range(20, 100, 10),
+            strict=True,
+        )
+    ),
+    "hundred": 100,
+    "thousand": 1000,
+    "half": 0.5,
+    "third": 3,
+    "thirds": 3,
+    "quarter": 4,
+    "quarters": 4,
     "fifth": 5,
     "fifths": 5,
-    "quarter": 0.25,
+    "twice": 2,
+    "double": 2,
 }
+WORD = re.compile(r"\b(?:" + "|".join(WORD_NUMBERS) + r")\b", re.IGNORECASE)
+HELD_OUT_WORDS = "the games with ten or eleven groups"
+
+
+def threshold_divisor(estimate: str, threshold: float) -> int:
+    # The registration expresses the threshold to the same four decimal places
+    # as the training estimate in the power output.
+    divisor = round(float(estimate) / threshold)
+    assert float(f"{float(estimate) / divisor:.4f}") == threshold
+    return divisor
 
 
 def word_rows() -> Iterable[Row]:
+    lower, _upper = coverage_percentiles()
+    cut_one = literal_in(measure.band, "Fraction(1, 3)")
+    cut_two = literal_in(measure.band, "Fraction(2, 3)")
+    setup = person.fit_setup(registered.FORMS["zoon"])
+    four_seats = games.GAMES["4-AI"].size
+    pairs = games.GAMES["2-AI"].size
+    half = score.HALF_ENSEMBLE / score.SIMULATED_GROUPS
+    comparators = len(registered.FORMS)
+    zero_lower = literal_in(score.comparison_passes, "lowers > 0")
+    start_attempt, _increment = literal_in(chat.Session.decision, "range(1, REPLY_ATTEMPTS + 1)")
+    instruction_count = len(tuple((ROOT / "interaction/instructions").glob("*.txt")))
     return (
+        Row("above zero", zero_lower, 3),
+        Row("exactly zero fails", zero_lower, 2),
+        Row("32 groups of four", (four_seats,)),
+        Row("a four-player group does not have exactly four seats", (four_seats, four_seats)),
+        Row("the flag applies to all three classes", (len(chat.CHAT_REQUEST_FAILURES),)),
+        Row("the three-reply rule", (chat.REPLY_ATTEMPTS,), 2),
+        Row("group of four carries twice", (four_seats, four_seats // pairs)),
+        Row("two H2 differences", (comparators,), 2),
+        Row("Drawing one fewer group", (score.HUMAN_DEFICIT,)),
+        Row("draw one fewer human group", (score.HUMAN_DEFICIT,)),
+        Row(
+            "to four decimal places",
+            literal_in(power.formatted, 'f"{label} = {point:.4f} [{low:.4f}, {high:.4f}]"')[:1],
+        ),
+        Row("seats 1 and 2 in groups of four", (four_seats,)),
+        Row("mean of those five means", (len(compare.SUMMARIES),)),
+        Row("half-ensemble", (half,), 2),
+        Row("Half of an ensemble drawn", (half,)),
+        Row("the same half is used", (half,)),
+        Row("Pass at zero", (power.NULL_EFFECT,)),
+        Row("Pass at half the out-of-fold effect", (power.HALF_EFFECT,)),
+        Row("the two comparisons together", (comparators,)),
+        Row("their product and four seats", (four_seats,)),
+        Row("an analytic gradient and one start", (len(setup.starts),)),
+        Row("weights and log gaps start at zero", (setup.starts[0][0],)),
+        Row("fractions by zero and one", setup.bounds[-1]),
+        Row("zero is band 0", literal_in(measure.band, "points == 0")),
+        Row("Bands 0 and 4 give zero", (kernel.Amounts({}).draw(12, 0, 0.5),)),
+        Row("from zero to E", (chat.points("0", 12),)),
+        Row("consecutive from one", (start_attempt,)),
+        Row("third unusable reply", (chat.REPLY_ATTEMPTS,)),
+        Row("four times the bound", (budget.DECISION_CAP_MULTIPLE,)),
+        Row("Output costs zero", (prices.DECISION.output_per_million,)),
+        Row("eight rendered instructions", (instruction_count,), 2),
+        Row("the fifth is minus their sum", (len(prompted.Recalibration(1).shifts),)),
+        Row("seat's five probabilities are compared", (measure.BANDS,)),
         Row("groups of two and four", tuple(sorted({game.size for game in games.GAMES.values()}))),
         Row("the eight linear public goods games", (len(games.GAMES),)),
         Row(
@@ -368,24 +464,38 @@ def word_rows() -> Iterable[Row]:
             "the first eight bytes",
             literal_in(kernel.uniform, "hashlib.sha256(key.encode()).digest()[:8]")[-1:],
         ),
-        Row("the fifth and 95th percentiles", (5,)),
+        Row("the fifth and 95th percentiles", (lower,)),
         Row("the four gating comparisons", (2 * (len(registered.FORMS) + 1 - 1),)),
         Row("under the seven-game fits, beside", (len(games.GAMES) - 1,)),
         Row("under the seven-game fits and the difference", (len(games.GAMES) - 1,)),
         Row("multiplied by ten", (prompted.DISGUISE,)),
         Row("exchange rate divided by ten", (prompted.DISGUISE,)),
+        Row(
+            "a quarter of the training estimate of `zoon`",
+            (threshold_divisor(power.EXPECTED_H2[0], score.H2_THRESHOLD),),
+        ),
+        Row(
+            "a quarter of the training estimate 0.0124",
+            (threshold_divisor(power.EXPECTED_H3, score.H3_THRESHOLD),),
+        ),
+        Row("Each phase has three log gaps", literal_in(person.Person.probabilities, "phase[-3:]")),
+        Row("at most one third", cut_one),
+        Row("above one third and at most two thirds", (*cut_one, *cut_two)),
+        Row("above two thirds", cut_two),
+        Row("characters divided by three", literal_in(pilot_budget.input_tokens, "3")),
     )
 
 
+def check_word_row(row: Row) -> None:
+    fragment, expected, occurrences = row
+    positions(fragment, occurrences, WORD)
+    found = (WORD_NUMBERS[token.casefold()] for token in WORD.findall(fragment))
+    assert tuple(map(normal, found)) == tuple(map(normal, expected)), fragment
+
+
 def test_spelled_out_registration_numbers_match_code() -> None:
-    for fragment, expected, occurrences in word_rows():
-        positions(fragment, occurrences, re.compile(r"[a-z]+", re.I))
-        found = tuple(
-            WORD_NUMBERS[word]
-            for word in re.findall(r"[a-z]+", fragment.casefold())
-            if word in WORD_NUMBERS
-        )
-        assert tuple(map(normal, found)) == tuple(map(normal, expected)), fragment
+    for row in word_rows():
+        check_word_row(row)
 
 
 # The numeric pieces of these exact fragments describe records or document labels.
@@ -447,6 +557,81 @@ NON_CONSTANTS = (
 )
 
 
+# Exact uses in prose, quotations and identifiers that do not state code constants.
+WORD_EXEMPTIONS = (
+    Exemption("Where the two differ", "refers to the design note and the registration"),
+    Exemption("Each has one verdict", "description of a verdict field"),
+    Exemption("against one prompt to one model", "scope of the comparison"),
+    Exemption("at one university", "study population"),
+    Exemption("one-step prediction", "name of the prediction task"),
+    Exemption("or any one is unreadable", "unreadability applies to any group"),
+    Exemption("whole number from zero to the seat's endowment", "describes a valid contribution"),
+    Exemption("replies for one decision", "scope of the reply limit"),
+    Exemption("including this one", "refers to the last recorded failure"),
+    Exemption("at most one ending event", "one record per step by construction"),
+    Exemption("a later step has recorded one", "refers to a recorded cause"),
+    Exemption("the handler's one normal save", "describes the failure handler"),
+    Exemption("summary where one is defined", "refers to a summary"),
+    Exemption("half the decision model's reporting step", "ratio to provider reply precision"),
+    Exemption("One group's value", "table heading"),
+    Exemption("half[g][r]", "pseudocode variable name", 4),
+    Exemption("Every arm uses the same one", "refers to the shared sample"),
+    Exemption("score as the full one", "refers to the full ensemble"),
+    Exemption("roughly double the simulation variance", "sampling variance approximation"),
+    Exemption("gives half-effect power", "historical power calculation"),
+    Exemption("two-sided 95% interval excluding zero", "historical power calculation"),
+    Exemption("as half the estimated training effect", "historical power alternative"),
+    Exemption("is the binding one", "refers to the interval condition"),
+    Exemption("not at zero, and then moves", "describes how the first observation is used"),
+    Exemption("zero-based in this key", "convention for key indices"),
+    Exemption("and `Amounts.draw` turns one into points", "refers to a uniform draw"),
+    Exemption("one question per call", "describes the structure of a rendered request"),
+    Exemption("`PAIR` or `FOUR`", "instruction template identifiers"),
+    Exemption("probabilities rounded to two decimal places", "provider reply precision"),
+    Exemption("within 0.05 of one", "probabilities normalise to unity"),
+    Exemption("Seat is zero-based", "convention for subsample indices"),
+    Exemption("round starts at one", "convention for subsample indices"),
+    Exemption("the one-sided gradient", "name of an optimiser test"),
+    Exemption(
+        "requests share one recorded answer", "one response per unique request by construction"
+    ),
+    Exemption("and below one is band 3", "upper normalised endpoint"),
+    Exemption("one recorded run", "description of the power note"),
+    Exemption("format-check requests twice, four calls each time", "historical decision probes"),
+    Exemption(
+        "All eight replies were usable five-band distributions", "historical decision probes"
+    ),
+    Exemption("Each was sent one toy question", "historical chat probe request"),
+    Exemption("Each was then sent two requests", "historical chat probe requests"),
+    Exemption("a twentieth round, three times each", "historical chat probe repetition"),
+    Exemption("All four answered the first round", "historical chat probe result"),
+    Exemption("the two that reported no thinking tokens", "historical chat probe result"),
+    Exemption("two games' committed made-up requests, three times each", "historical format check"),
+    Exemption("Three reported thinking tokens", "historical format check result"),
+    Exemption("the others were printed as zero", "historical format check result"),
+    Exemption(
+        "one toy question and one committed made-up request", "historical reply-shape probes"
+    ),
+    Exemption("same four requests were then sent", "historical output-limit probes"),
+    Exemption("most thinking tokens in one reply was", "historical output-limit maxima", 2),
+    Exemption("It plays one seat at a time", "request granularity"),
+    Exemption("Answer with one whole number", "quoted request wording"),
+    Exemption("append one `\\n`", "describes a literal separator"),
+    Exemption("uses one verified copy", "describes transcript verification"),
+    Exemption("reply for one decision", "scope of the reply limit"),
+    Exemption("first entry with spending zero", "initial spending before any reply"),
+    Exemption("counts one attempt for each request", "budget calculation convention"),
+    Exemption("one pass through every step", "budget calculation scope"),
+    Exemption("column assumes one per call", "illustrative output assumption"),
+    Exemption("for one pass, including the recall requests", "budget calculation scope"),
+    Exemption("its one-pass bound", "budget calculation scope"),
+    Exemption("the one change to a transcript", "operator repair boundary"),
+    Exemption("Only one command may hold the run lock", "describes an exclusive lock"),
+    Exemption("The two null-interaction checks", "description of the report's checks"),
+    Exemption("with the others' weight set to zero", "description of the null condition"),
+)
+
+
 def positions(
     fragment: str, occurrences: int, pattern: re.Pattern[str] = NUMBER
 ) -> set[tuple[int, int]]:
@@ -469,6 +654,10 @@ def test_registration_group_counts_match_training_metadata() -> None:
     for fragment, expected, occurrences in counts():
         assert tuple(map(normal, numbers(fragment))) == tuple(map(normal, expected)), fragment
         positions(fragment, occurrences)
+    four_player_counts = {
+        count for game, count in data.held_out_counts().items() if games.GAMES[game].size == 4
+    }
+    check_word_row(Row(HELD_OUT_WORDS, tuple(sorted(four_player_counts))))
 
 
 def test_registration_lists_every_numeric_token() -> None:
@@ -476,12 +665,29 @@ def test_registration_lists_every_numeric_token() -> None:
     fragments.extend((fragment, 1) for fragment in METADATA_FRAGMENTS)
     fragments.extend((row.fragment, row.occurrences) for row in NON_CONSTANTS)
     covered = {span for fragment, count in fragments for span in positions(fragment, count)}
+    assert_all_listed(NUMBER, covered)
+
+
+def assert_all_listed(pattern: re.Pattern[str], covered: set[tuple[int, int]]) -> None:
     unlisted = [
         TEXT[max(0, match.start() - 22) : match.end() + 24]
-        for match in NUMBER.finditer(TEXT)
+        for match in pattern.finditer(TEXT)
         if match.span() not in covered
     ]
     assert not unlisted, unlisted
+
+
+def test_registration_lists_every_number_word() -> None:
+    fragments = [(row.fragment, row.occurrences) for row in word_rows()]
+    fragments.extend((row.fragment, row.occurrences) for row in (*NON_CONSTANTS, *WORD_EXEMPTIONS))
+    fragments.append((HELD_OUT_WORDS, 1))
+    covered = {span for fragment, count in fragments for span in positions(fragment, count, WORD)}
+    assert_all_listed(WORD, covered)
+
+
+def test_registration_uses_only_ascii_numeric_characters() -> None:
+    forbidden = [char for char in REGISTRATION if not char.isascii() and char.isnumeric()]
+    assert not forbidden, forbidden
 
 
 def power_rows() -> Iterable[Row]:
