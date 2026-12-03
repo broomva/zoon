@@ -140,7 +140,18 @@ def test_available_step_modules_and_remaining_work_are_explicit() -> None:
         "Calibration, closed-loop, recall, held-out and report are implemented today."
     ) in normal
     assert ("calibration, closed-loop, recall, held-out and report are implemented.") in normal
-    assert "- Run the required checks." in registration
+    open_items = registration.split("## Open before registration", 1)[1].split("\n## ", 1)[0]
+    assert [line for line in open_items.splitlines() if line.startswith("- ")][-2:] == [
+        "- Run the required checks.",
+        "- Confirm the Vertex prices and read date in Spending before creating the tag.",
+    ]
+    assert (
+        sum(
+            line.startswith("- ") and not line.startswith("- **DONE:**")
+            for line in open_items.splitlines()
+        )
+        == 2
+    )
     for name in ("steps.py", "simulation.py", "report.py"):
         assert f"| `src/zoon/interaction/{name}` | Existing today |" in registration
         assert (root / "src/zoon/interaction" / name).is_file()
@@ -278,27 +289,18 @@ def test_registration_step_state_and_http_contracts() -> None:
             "sion, the model's withdrawal, a\nversion change, reaching the chat"
             " cap, a failed replay of a chat game, or a first\nreported version"
             " that does not begin with the model name, or an operator ending,\n"
-            "make `chat` unusable with no scores.\nChat game logs are written f"
-            "rom the chat transcript when `closed-loop` completes,\nif the arm "
-            "is still usable then, and are not read back by any run step. A la"
-            "ter\nstep that scores them first rebuilds them from the transcript"
-            ", checked against\n`recall.json` `payload.chat.transcript.digest`,"
-            " and requires the rebuilt bytes to\nmatch `closed-loop.json` `payl"
-            "oad.chat_logs`. A failed rebuild makes `chat`\nunusable; that step"
-            " records REPLAY in its own state if recall records no earlier\ncau"
-            "se, and the report prints both the recall record and the later st"
-            "ep's record."
+            "make `chat` unusable with no scores."
         ),
         (
-            "Chat game logs are written from the chat transcript when `closed-"
-            "loop` completes,\nif the arm is still usable then, and are not rea"
-            "d back by any run step. A later\nstep that scores them first rebui"
-            "lds them from the transcript, checked against\n`recall.json` `payl"
-            "oad.chat.transcript.digest`, and requires the rebuilt bytes to\nma"
-            "tch `closed-loop.json` `payload.chat_logs`. A failed rebuild make"
-            "s `chat`\nunusable; that step records REPLAY in its own state if r"
-            "ecall records no earlier\ncause, and the report prints both the re"
-            "call record and the later step's record."
+            "Chat game logs are written from the chat transcript when `closed-loop` completes,\n"
+            "if the arm is still usable then, and are not read back by any run step. A later\n"
+            "step that scores them first rebuilds them from the transcript, checked against\n"
+            "`recall.json` `payload.chat.transcript.digest`, and requires the rebuilt bytes to\n"
+            "match `closed-loop.json` `payload.chat_logs`. A transcript storage fault\n"
+            "interrupts the step. Repeat the command after the fault clears. A replay failure\n"
+            "makes `chat` unusable. That step records REPLAY in its own state if recall records\n"
+            "no earlier cause, and the report prints both the recall record and the later\n"
+            "step's record."
         ),
         (
             "Each step keeps at most one ending event, written once. Recall carries earl"

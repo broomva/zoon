@@ -33,6 +33,7 @@ from zoon.interaction import (
     person,
     prompted,
     registered,
+    report,
     run,
     score,
     simulation,
@@ -283,6 +284,47 @@ def test_time_limit_keeps_first_start_and_saved_scores(
         assert state["payload"]["h2"]["prompted"]["estimate"] == 0.2
     with runner.guard.lock():
         runner.guard.before("report")
+
+
+def test_report_requires_held_out_to_record_the_time_limit(
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = datetime(2026, 1, 1, tzinfo=UTC)
+    now = started
+    runner.steps.clock = lambda: now
+    saved = held_out.comparison(np.array([0.023, -0.014, 0.037]), score.H2_THRESHOLD)
+
+    def interrupted(driver: steps.Steps) -> dict[str, object]:
+        assert now == started, "expired scoring must not restart"
+        driver.payload["h2"] = {"alone": saved}
+        driver.save()
+        raise ValueError("synthetic interruption")
+
+    monkeypatch.setattr(steps.Steps, "held_out", interrupted)
+    with pytest.raises(ValueError, match="synthetic interruption"):
+        runner.execute("held-out")
+    now += timedelta(days=30, seconds=1)
+
+    result = runner.guard.root / report.RESULT_PATH
+    with pytest.raises(clients.GuardRefusal, match="report requires completed steps"):
+        runner.execute("report")
+    assert not result.exists()
+
+    terminal = runner.execute("held-out")
+    assert terminal["status"] == "terminal"
+    assert terminal["reason"] == guard.Outcome.TIME_LIMIT.value
+    assert terminal["payload"]["h2"] == {"alone": saved}
+    assert terminal["payload"]["outcome"] == {
+        "H2": "no verdict",
+        "H3": "no verdict",
+        "reason": "TIME_LIMIT",
+    }
+
+    assert runner.execute("report")["status"] == "completed"
+    text = result.read_text()
+    assert "- H2: no verdict\n- H3: no verdict\n" in text
+    assert f"- Run ended: {guard.Outcome.TIME_LIMIT.value}" in text
+    assert "| H2 | alone | 0.023 | -0.014 | 0.037 | 0.0052 | yes | no | no verdict |" in text
 
 
 def test_held_out_normalizes_injected_local_clock(
@@ -1071,3 +1113,144 @@ def test_steps_refuses_end_chat_for_held_out(tmp_path: Path) -> None:
     with pytest.raises(clients.GuardRefusal, match="accepted only for closed-loop or recall"):
         runner.steps.execute("held-out", end_chat="operator ended the arm")
     assert not runner.guard.directory.exists()
+
+
+@pytest.mark.parametrize("fault", ["storage", "mismatch"])
+def test_held_out_distinguishes_chat_storage_fault_from_replay_mismatch(
+    runner: run.Run,
+    monkeypatch: pytest.MonkeyPatch,
+    reduced_intervals: None,
+    stub_chance: None,
+    fault: str,
+) -> None:
+    groups = small_groups()
+    coded = small_decisions(groups)
+    arms = {
+        arm: {
+            cell: np.random.default_rng(201 + index * 19 + game_index).uniform(
+                0.07, 0.89, (score.SIMULATED_GROUPS, len(compare.SUMMARIES))
+            )
+            for game_index, cell in enumerate(GAMES)
+        }
+        for index, arm in enumerate((*BANDS, "chat"))
+    }
+    for ensembles in arms.values():
+        for cell in score.UNDEFINED_GAMES:
+            ensembles[cell][:, -1] = np.nan
+
+    monkeypatch.setattr(held_out, "read_groups", Mock(return_value=groups))
+    monkeypatch.setattr(
+        held_out, "coded_scores", Mock(return_value={a: coded[a] for a in BANDS[:2]})
+    )
+    monkeypatch.setattr(held_out, "band_ensembles", Mock(return_value={a: arms[a] for a in BANDS}))
+    monkeypatch.setattr(steps.Steps, "open_loop", Mock(return_value=coded["prompted"]))
+    monkeypatch.setattr(
+        runner.guard,
+        "recall_chat_record",
+        Mock(return_value={"status": "usable", "cause": None, "endings": [], "transcript": {}}),
+    )
+
+    if fault == "storage":
+        failure = chat.StorageInterruption("chat transcript could not be read")
+    else:
+        failure = chat.Unusable(chat.Cause.REPLAY)
+    monkeypatch.setattr(held_out, "chat_ensemble", Mock(side_effect=failure))
+
+    if fault == "storage":
+        with pytest.raises(chat.StorageInterruption, match="could not be read"):
+            runner.execute("held-out")
+        with runner.guard.lock():
+            state = runner.guard.state("held-out")
+        assert state is not None and state["status"] == "interrupted"
+        assert state["payload"].get("chat_endings", []) == []
+        assert state["payload"]["chat"]["status"] == "usable"
+        assert state["payload"]["chat"]["cause"] is None
+        monkeypatch.setattr(held_out, "chat_ensemble", Mock(return_value=arms["chat"]))
+
+    result = runner.execute("held-out")
+    assert result["status"] == "completed"
+    payload = result["payload"]
+    assert set(payload["h2"]) == {"alone", "prompted"}
+    assert set(payload["h3"]) == {"alone", "prompted"}
+    if fault == "storage":
+        assert payload["chat_comparison"] is not None
+        assert payload["chat"]["status"] == "usable"
+        assert payload.get("chat_endings", []) == []
+    else:
+        assert payload["chat_comparison"] is None
+        assert payload["chat"]["cause"] == "REPLAY"
+        assert payload["chat_endings"] == [{"step": "held-out", "cause": "REPLAY"}]
+
+
+@pytest.mark.parametrize(
+    "slot",
+    [
+        "unknown/2-FE/101.jsonl",
+        "zoon/2-AI/nested/102.jsonl",
+        "103.jsonl",
+        "zoon/prompted/4-MI/104.jsonl",
+    ],
+)
+def test_unattributed_log_fault_invalidates_every_band_arm(
+    slot: str,
+    full_ensemble: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reduced_intervals: None,
+    stub_chance: None,
+) -> None:
+    root = shutil.copytree(full_ensemble, tmp_path / "repo")
+    monkeypatch.setitem(sys.modules, "matio", synthetic_groups.FakeMatio)
+    runner = run.Run(root, client=clients.StubClient("decision"))
+    gate = runner.guard
+    bad = gate.directory / "closed-loop" / slot
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    raw = f"unregistered entry at {slot}\n".encode()
+    bad.write_bytes(raw)
+    bad_name = bad.relative_to(gate.storage).as_posix()
+    state = gate.state
+
+    def include_unexpected_slot(step: str) -> dict[str, Any] | None:
+        saved = state(step)
+        if step == "closed-loop":
+            assert saved is not None
+            payload = saved["payload"]
+            saved["payload"] = {
+                **payload,
+                "digests": {**payload["digests"], bad_name: guard.digest(raw)},
+            }
+        return saved
+
+    monkeypatch.setattr(gate, "state", include_unexpected_slot)
+    expected: dict[str, held_out.Comparison] = {}
+
+    def coded(_gate: guard.Guard, groups: Sequence[data.Group]) -> dict[str, score.Decisions]:
+        assert len(groups) == 143
+        assert {g.cell for g in groups} == set(GAMES)
+        table = small_decisions(groups)
+        for arm in ("alone", "prompted"):
+            expected[arm] = held_out.comparison(
+                held_out.h2_difference(groups, table["zoon"], table[arm]), score.H2_THRESHOLD
+            )
+        return {a: table[a] for a in ("zoon", "alone")}
+
+    def open_loop(
+        _steps: steps.Steps, groups: Sequence[data.Group], _decisions: score.Decisions
+    ) -> score.Decisions:
+        return small_decisions(groups)["prompted"]
+
+    monkeypatch.setattr(held_out, "coded_scores", coded)
+    monkeypatch.setattr(steps.Steps, "open_loop", open_loop)
+    monkeypatch.setattr(held_out, "game_left_out", Mock(return_value={}))
+
+    result = runner.execute("held-out")
+    assert result["status"] == "completed"
+    payload = result["payload"]
+    assert payload["h2"] == expected
+    assert expected["alone"]["estimate"] != expected["prompted"]["estimate"]
+    assert payload["outcome"]["H2"] == score.hypothesis_verdict(
+        expected["alone"]["verdict"], expected["prompted"]["verdict"]
+    )
+    assert payload["outcome"]["H3"] == "no verdict"
+    assert payload["h3"] == {}
+    assert payload["coverage"] == {}

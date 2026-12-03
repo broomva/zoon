@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from tests.interaction_run_support import repository
-from zoon.interaction import decisions, prompted, run
+from zoon.interaction import decisions, kernel, prompted, run
 from zoon.interaction.guard import checkpoint
 from zoon.pilot import clients, prices
 
@@ -444,3 +444,37 @@ def test_normalised_label_collision_is_unusable_before_a_good_retry(
     first = next(iter(ledger.transcript.entries.values()))
     assert ":failed:1" in str(first.request)
     assert not first.response.probabilities
+
+
+@pytest.mark.parametrize("cell", sorted(kernel.GAMES))
+def test_prompted_uses_one_declared_probability_vector(cell: str) -> None:
+    probabilities = dict(zip(prompted.ANSWERS, (0.06, 0.11, 0.18, 0.24, 0.41), strict=True))
+    choice = object()
+
+    class ProbabilitySDK(SDK):
+        def Choice(self, **kwargs: Any) -> Any:
+            assert kwargs == {
+                "instructions": "What share of their initial points will Player 1 contribute "
+                "to the common pool in round 1?",
+                "criteria": {label: label for label in prompted.ANSWERS},
+            }
+            return choice
+
+        def system_one(self, state: str, questions: dict[str, object]) -> Any:
+            assert state.startswith(prompted.instructions(kernel.GAMES[cell]))
+            assert questions == {"q": choice}
+            return SimpleNamespace(
+                model=prices.DECISION.model,
+                usage=SimpleNamespace(input_tokens=71, output_tokens=13),
+                answers={"q": SimpleNamespace(probabilities=probabilities)},
+            )
+
+    request = prompted.request(kernel.View(kernel.GAMES[cell], 0, ()))
+    receipts: list[tuple[clients.Response, bool]] = []
+    sdk = ProbabilitySDK(lambda _: pytest.fail("expected a declared probability question"))
+    result = decisions.LiveClient(sdk).recorded(
+        request, lambda: None, lambda response, valid: receipts.append((response, valid))
+    )
+    assert receipts == [(result, True)]
+    assert result.probabilities == pytest.approx(probabilities)
+    assert result.returned_probabilities == probabilities

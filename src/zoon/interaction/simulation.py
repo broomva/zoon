@@ -30,8 +30,8 @@ class ReplayFault(ValueError):
 
 def band_inventory(
     guard: Guard, payload: dict[str, Any], *, complete: bool
-) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
-    """Read the digest inventory and check recorded paths against the registered slots."""
+) -> tuple[dict[str, dict[str, str]], dict[str | None, dict[str, str]]]:
+    """Check recorded paths against the registered slots. None faults affect every arm."""
     directory = guard.directory.relative_to(guard.storage) / "closed-loop"
     registered_slots = {
         (directory / arm / cell / f"{number}.jsonl").as_posix(): arm
@@ -41,7 +41,7 @@ def band_inventory(
     }
     digests: dict[str, str] = payload.get("digests", {})
     logs: dict[str, dict[str, str]] = {arm: {} for arm in BAND_ARMS}
-    faults: dict[str, dict[str, str]] = {arm: {} for arm in BAND_ARMS}
+    faults: dict[str | None, dict[str, str]] = {arm: {} for arm in (*BAND_ARMS, None)}
     if complete:
         for name in sorted(registered_slots.keys() - digests):
             faults[registered_slots[name]][name] = "missing slot"
@@ -55,7 +55,9 @@ def band_inventory(
             canonical = path.with_stem(path.stem.lstrip("0") or "0").as_posix()
             if canonical in registered_slots and canonical in digests:
                 reason = "duplicate slot"
-        faults.setdefault(path.parent.parent.name, {})[name] = reason
+        parts = path.relative_to(directory).parts if path.is_relative_to(directory) else ()
+        arm = parts[0] if len(parts) == 3 and parts[0] in logs and ".." not in parts else None
+        faults[arm][name] = reason
     return logs, faults
 
 

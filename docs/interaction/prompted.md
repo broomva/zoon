@@ -16,7 +16,7 @@ supplementary appendix, sections 5B and 5D. The other games use substituted para
 
 The spending program reads training groups and held-out counts only. Its settings,
 assumptions and output are recorded below. Vertex price confirmation remains due
-on registration day. The format checks are outside the bound.
+before the tag. The format checks are outside the bound.
 
 | Call | Calls | Input tokens at most | Output tokens at most | USD at most |
 |---|---:|---:|---:|---:|

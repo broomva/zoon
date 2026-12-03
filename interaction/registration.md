@@ -76,8 +76,10 @@ comparisons have been computed on all 143 held-out groups with every registered
 decision-model request answered. If both comparisons were computed and either does
 not meet the rule, the hypothesis is failed; if a comparison could not be computed,
 there is no verdict. If `prompted.fit` raises on the 512 recorded
-answers, or a step cannot be completed without a change that is not a permitted
-repair, both hypotheses receive no verdict and the report says why.
+answers, both hypotheses receive no verdict and the report says why. If a step
+cannot be completed within the permitted repairs, the maintainer stops the run
+and publishes both no-verdict outcomes in the repository by hand. The run has
+no command for this outcome.
 
 **What ends the run, and what only interrupts it.** Both hypotheses receive
 "no verdict" if the decision model is withdrawn or reports another version; the
@@ -102,9 +104,11 @@ Chat game logs are written from the chat transcript when `closed-loop` completes
 if the arm is still usable then, and are not read back by any run step. A later
 step that scores them first rebuilds them from the transcript, checked against
 `recall.json` `payload.chat.transcript.digest`, and requires the rebuilt bytes to
-match `closed-loop.json` `payload.chat_logs`. A failed rebuild makes `chat`
-unusable; that step records REPLAY in its own state if recall records no earlier
-cause, and the report prints both the recall record and the later step's record.
+match `closed-loop.json` `payload.chat_logs`. A transcript storage fault
+interrupts the step. Repeat the command after the fault clears. A replay failure
+makes `chat` unusable. That step records REPLAY in its own state if recall records
+no earlier cause, and the report prints both the recall record and the later
+step's record.
 
 The operator may use `python -m zoon.interaction.run closed-loop --end-chat REASON`
 or `python -m zoon.interaction.run recall --end-chat REASON`.
@@ -342,13 +346,21 @@ registered H2 interval is about as wide as the note's, but the H2 figure
 overstates too, because the estimate under the common floor is smaller: 0.0209
 against 0.0253. At this number of groups
 the interval condition is the binding one for the comparisons with `alone`.
-Power and coverage under the rules fixed here are to be computed on training
-groups by a committed script and quoted here before registration. The quoted
-figures are not power for both comparisons together. The earlier measuring-stick power
-in [measure.md](../docs/interaction/measure.md) concerns different models.
-No training estimate exists against `prompted`: its calls so far used made-up
-histories only, as recorded under Models and in
-[prompted.md](../docs/interaction/prompted.md). No power is stated for it.
+The committed [power script's output](../docs/interaction/power.md) gives these
+rates on training groups for comparisons with `alone`.
+
+| Hypothesis | Coverage of the trial expectation | Pass at zero | Pass at half the out-of-fold effect | Pass at the out-of-fold effect |
+|---|---|---|---|---|
+| H2 | 0.946 (se 0.001) | 0.033 (se 0.001) | 0.626 (se 0.002) | 0.990 (se 0.000) |
+| H3 | 0.955 (se 0.003) | 0.023 (se 0.002) | 0.573 (se 0.007) | 0.987 (se 0.002) |
+
+The alternatives shift the mean of the observed paired differences and keep
+their variation fixed. The H3 trials draw simulated groups from a finite pool
+generated with fits from the same training groups. These rates guide the
+comparison with `alone` and give no exact power for the two comparisons together.
+There is no training estimate for the comparison with `prompted`. The earlier
+measuring-stick power in [measure.md](../docs/interaction/measure.md) concerns
+different models.
 
 ## The coded arms
 
@@ -675,16 +687,21 @@ with the longest possible earlier-round rendering repeated. Its printed output
 token column assumes one per call; it is not a measured output-token bound.
 Output costs zero at the fixed decision-model price.
 
-The prices in prompted.md and `src/zoon/pilot/prices.py` are 0.042 US dollars per
-million input tokens and zero per million output tokens, read on 2026-11-15.
+The prices in [prompted.md](../docs/interaction/prompted.md) and
+`src/zoon/pilot/prices.py` are 0.042 US dollars per million input tokens and zero
+per million output tokens, read on 2026-11-15.
 **Chat-model bound in US dollars: 2543.10329600.** The committed spending script
 produces this for one pass, including the recall requests, with at most 2048
 output tokens per call. Retries are paid from the same chat cap.
-Read the published [Vertex pricing page](https://cloud.google.com/vertex-ai/generative-ai/pricing)
-on the day of registration and record the prices and read date with the bound.
+Confirm the following values against the published
+[Vertex pricing page](https://cloud.google.com/vertex-ai/generative-ai/pricing)
+before tagging.
+
+- **Vertex prices to confirm.** 4.00 US dollars per million input tokens and
+  20.00 US dollars per million output tokens.
+- **Vertex read date to confirm.** 2026-11-21 (provisional).
 Prices for `gemini-4-carbon` were read on 2026-11-21 from the provider's
-[pricing page](https://ai.google.dev/gemini-api/docs/pricing) and are to be confirmed
-on the Vertex page on the day of registration. Its listed price changes on
+[pricing page](https://ai.google.dev/gemini-api/docs/pricing). Its listed price changes on
 2026-12-01; the bound uses the higher price. The lower price runs through
 2026-11-30 (`chat_prices.LOW_THROUGH = "2026-11-30"`).
 
@@ -780,8 +797,10 @@ The two null-interaction checks on the committed numbers are tests that must
 pass before registration; the report repeats them and prints the result:
 with the others' weight set to zero, the sequence of bands and points of every
 seat and round of the 100 registered groups of every game is equal under an open
-and a closed channel; with the channel closed, replacing the other seats' play
-by any other play leaves each seat's five probabilities exactly equal.
+and a closed channel. For group 0 of each game with the channel closed, each
+seat's five probabilities are compared with the other seats all playing the
+lowest band and then all playing the highest band. The probabilities must be
+exactly equal.
 `alone` is a separately fitted comparator, not this null test.
 
 ## Reported beside the verdicts
@@ -879,15 +898,21 @@ nothing and is not run closed loop.
   the design note's order of work.
 
 - **DONE:** the caps and chat bound are filled from the spending script's
-  output with dated chat prices. Vertex price confirmation remains due at registration.
-- Run the required checks.
+  output with dated chat prices.
 - **DONE:** the format check of the chat request with the committed renderer;
   see [Calls made before registration](registration.md#calls-made-before-registration).
-- Replacement of the path test by tests that bind every constant and number in
-  this file to the code.
-- Power and coverage under the registered rules, computed on training groups by
-  a committed script and quoted here. The script must reproduce the H2 training
-  estimate 0.0209 under the common scoring floor before registration.
+- **DONE:** tests check each occurrence of a number written in digits and of
+  the number words that the test module lists. Each is bound to the code or to
+  committed output, or listed with its occurrence count and the reason it is not
+  a code constant. Number words outside that list are not scanned. The path check
+  still verifies file references.
+- **DONE:** power and coverage under the registered rules are computed on
+  training groups by a committed script and quoted here. The script reproduces
+  the H2 training estimate 0.0209 under the common scoring floor.
+- **DONE:** tests cover chat storage interruptions and unassigned game-log
+  paths. The [operator notes](../docs/interaction/running.md) cover running and resuming the test.
+- Run the required checks.
+- Confirm the Vertex prices and read date in Spending before creating the tag.
 
 ## What is not tested
 
@@ -895,7 +920,9 @@ Influence between people; reading and interaction together; beliefs about belief
 punishment, communication or changing ties; decision timing, needs or decaying
 memory. No adequacy claim for behaviour beyond these summaries, no generalisation
 beyond these games, no authors' model fitted to all groups, and no classic decline
-of cooperation. These sessions have an uncertain end.
+of cooperation. These sessions have an uncertain end. The `prompted` arm asks
+for probabilities directly, leaving the approach of asking for a written answer
+and mapping it to the bands afterwards untested.
 
 ## Deviations
 

@@ -1065,3 +1065,95 @@ def test_all_five_steps_write_the_same_report_from_synthetic_seals(
         assert f"- game log {name}: passed\n" in text
     for name in closed["simulations"]["prompted"]:
         assert f"- prompted transcript {name}: passed\n" in text
+
+
+def test_closed_channel_null_replaces_every_peer_with_both_extreme_bands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    law = registered.read_fitted()["zoon"]
+    amounts = registered.read_amounts()
+    original = kernel.play
+    peer_games: list[tuple[str, str, int, bool, tuple[int, ...]]] = []
+
+    def record(
+        game: kernel.Game,
+        agents: Sequence[kernel.Agent],
+        amounts: kernel.Amounts,
+        seed: int,
+        group: str,
+        *,
+        open_channel: bool,
+    ) -> kernel.Run:
+        focal = [seat for seat, agent in enumerate(agents) if isinstance(agent, kernel.Coded)]
+        if len(focal) == 1:
+            peers = tuple(
+                int(np.argmax(agent(kernel.View(game, seat, (), open_channel))))
+                for seat, agent in enumerate(agents)
+                if seat != focal[0]
+            )
+            peer_games.append((game.cell, group, focal[0], open_channel, peers))
+        return original(game, agents, amounts, seed, group, open_channel=open_channel)
+
+    monkeypatch.setattr(kernel, "play", record)
+    checks = report.null_checks(law, amounts)
+    assert checks["Replacing peers' play preserves closed-channel probabilities"]
+    assert peer_games == [
+        (cell, f"registered|{cell}|0", seat, False, (band,) * (game.size - 1))
+        for cell, game in sorted(GAMES.items())
+        for seat in range(game.size)
+        for band in (0, 4)
+    ]
+
+
+@pytest.mark.parametrize("fault", ["storage", "mismatch"])
+def test_report_distinguishes_chat_storage_fault_from_replay_mismatch(
+    runner: run.Run,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+) -> None:
+    gate = runner.guard
+    with gate.lock():
+        gate.before("calibrate")
+        transcript = runner.steps.transcript(read_only=False)
+        session = chat.Session(transcript, chat.StubClient(), budget.Decimal(2544))
+        chat_logs = {}
+        for cell, game in GAMES.items():
+            completed = chat.play(game, session, f"registered|{cell}|0")
+            name = f"run/live/closed-loop/chat/{cell}/0.jsonl"
+            chat_logs[name] = guard.digest(completed.bytes)
+        runner.steps.session = session
+        record = runner.steps.chat_record()
+    if fault == "mismatch":
+        record["transcript"]["digest"] = "1" * 64
+    save_prior(
+        runner,
+        payloads={"closed-loop": {"chat_logs": chat_logs}, "recall": {"chat": record}},
+    )
+
+    if fault == "storage":
+        original = chat.replay_transcript
+
+        def fail_read(*_: Any) -> bytes:
+            raise OSError("unavailable")
+
+        def replay(saved: chat.Transcript, expected: str) -> Any:
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "read_bytes", fail_read)
+                return original(saved, expected)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(chat, "replay_transcript", replay)
+            with pytest.raises(chat.StorageInterruption, match="could not be read"):
+                runner.execute("report")
+        with gate.lock():
+            assert gate.state("report") is None
+            assert gate.recall_chat_record()["status"] == "usable"
+        assert not (gate.root / report.RESULT_PATH).exists()
+
+    result = runner.execute("report")
+    assert result["status"] == "completed"
+    assert result["payload"]["chat"] == (
+        {"status": "usable", "cause": None}
+        if fault == "storage"
+        else {"status": "unusable", "cause": "REPLAY"}
+    )

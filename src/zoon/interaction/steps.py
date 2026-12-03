@@ -358,6 +358,8 @@ class Steps:
             return status
         try:
             self.replay_chat(states)
+        except chat.StorageInterruption:
+            raise
         except (
             chat.Unusable,
             chat.GuardRefusal,
@@ -481,6 +483,8 @@ class Steps:
                     self.prior_chat["transcript"],
                     closed["payload"].get("chat_logs", {}),
                 )
+            except chat.StorageInterruption:
+                raise
             except (
                 chat.Unusable,
                 chat.GuardRefusal,
