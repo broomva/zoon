@@ -54,6 +54,11 @@ class Report:
             ],
         ]
 
+    def notes(self) -> list[str]:
+        if any(r.scenario.game is None for r in self.results):
+            return ["Custom rules use the fitted response outside its preset games."]
+        return []
+
     def payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"title": self.title}
         if self.games:
@@ -66,6 +71,8 @@ class Report:
             payload["result"] = asdict(self.results[0])
         else:
             payload["results"] = [asdict(result) for result in self.results]
+        if notes := self.notes():
+            payload["notes"] = notes
         return {**payload, "scope": SCOPE}
 
     def summary_rows(self) -> list[tuple[str, ...]]:
@@ -97,6 +104,7 @@ class Report:
                 for row in rows
             )
             lines.extend(self.sentences())
+            lines.extend(self.notes())
             if self.show_rounds:
                 lines.append("Round  " + "  ".join(self.labels()))
                 for n in range(ROUNDS):
@@ -170,7 +178,9 @@ def html(report: Report) -> str:
                 _table(("Scenario", "Groups", *MEASURES), report.summary_rows()),
             ]
         )
-        body.extend(f"<p>{escape(sentence)}</p>" for sentence in report.sentences())
+        body.extend(
+            f"<p>{escape(sentence)}</p>" for sentence in [*report.sentences(), *report.notes()]
+        )
         if report.show_rounds:
             body.append(
                 _table(

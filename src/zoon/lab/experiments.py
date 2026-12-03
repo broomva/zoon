@@ -36,11 +36,22 @@ class SweepRow:
     result: Result
 
 
-def _sentence(measure: str, label: str, change: float, low: float, high: float) -> str:
-    prefix = f"{label} changes {measure} by"
-    if measure == "level":
-        prefix = f"{label} changes the measured seats' mean contribution share by"
-    return f"{prefix} {change:+.3f} (95% interval {low:+.3f} to {high:+.3f})."
+def _sentence(measure: str, a: str, b: str, change: float, low: float, high: float) -> str:
+    if a == b:
+        a, b = "scenario A", "scenario B"
+    if measure == "level" and (high < 0 or low > 0):
+        direction = "less" if change < 0 else "more"
+        near, far = sorted((abs(low), abs(high)))
+        return (
+            f"With {b}, the measured seats contribute {abs(change):.3f} {direction} of "
+            f"their endowment on average than with {a} "
+            f"(95% interval {near:.3f} to {far:.3f} {direction})."
+        )
+    label = "mean contribution share" if measure == "level" else measure
+    return (
+        f"From {a} to {b}, {label} changes by {change:+.3f} "
+        f"(95% interval {low:+.3f} to {high:+.3f})."
+    )
 
 
 def _selection(scenario: Scenario, seats: tuple[int, ...] | None) -> tuple[int, ...]:
@@ -90,12 +101,8 @@ def compare(
             continue
         change = float(y[:, i].mean() - x[:, i].mean())
         low, high = map(float, np.percentile(draws[:, i], [2.5, 97.5]))
-        label = f"{right.scenario.label} compared with {left.scenario.label}"
-        if left.scenario.label == right.scenario.label:
-            label = "Scenario B compared with scenario A"
-        differences[measure] = Difference(
-            change, low, high, _sentence(measure, label, change, low, high)
-        )
+        sentence = _sentence(measure, left.scenario.label, right.scenario.label, change, low, high)
+        differences[measure] = Difference(change, low, high, sentence)
     return Comparison(left, right, selected, paired, resamples, seed, differences)
 
 
