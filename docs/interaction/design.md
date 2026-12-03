@@ -311,16 +311,13 @@ there is none. Whatever happens is published, as with the pilot.
 
 The draft pre-registration fixes the arms, fitting and committed numbers, band table,
 measures, thresholds, intervals, streams, prompted and chat rules, controls, stopping rules
-and order of work. Its "Open before registration" list is exhaustive: confirmation of the
-chat price on the day of registration; the analysis code and its files and required
-checks; replacement of the path test by tests binding every registered constant
-and number to the code; and the quoting in the registration of power and coverage under
-the registered rules. A committed script computes them on training groups and reproduces
-the H2 training estimate 0.0209 under the common scoring floor; its output is in
-[power.md](power.md). The caps and
-the chat bound are filled from the spending script, and both format checks are DONE;
-the registration's "Calls made before registration" records them, satisfying the order
-below.
+and order of work. Its "Open before registration" list leaves the required checks
+and confirmation of the Vertex prices and read date before the tag. The committed
+script computes power and coverage on training groups and reproduces the H2
+training estimate 0.0209 under the common scoring floor. Its output is in
+[power.md](power.md) and quoted in the registration. The caps and the chat bound
+are filled from the spending script. Both format checks are DONE and recorded
+under "Calls made before registration", satisfying the order below.
 
 ## What this changes in the main design
 

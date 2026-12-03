@@ -641,7 +641,7 @@ def test_prompted_prose_is_scope_and_record_only() -> None:
         "\n"
         "The spending program reads training groups and held-out counts only. Its settings,\n"
         "assumptions and output are recorded below. Vertex price confirmation remains due\n"
-        "on registration day. The format checks are outside the bound.\n"
+        "before the tag. The format checks are outside the bound.\n"
         "\n"
         "\n"
         "Output of `python -m zoon.interaction.budget`:\n"
@@ -658,10 +658,12 @@ def test_draft_status_does_not_reopen_completed_chat_work() -> None:
         "calibration, closed-loop, recall, held-out and report "
         "are implemented and tested." in readme
     )
+    assert "[operator notes](docs/interaction/running.md)" in readme
+    assert "Required checks and Vertex price confirmation precede the tag." in readme
     design = " ".join((NOTE.parent / "design.md").read_text().split())
     assert (
-        "the chat bound are filled from the spending script, and both format checks are DONE;"
-        in design
+        "The caps and the chat bound are filled from the spending script. "
+        "Both format checks are DONE" in design
     )
     assert "The chat request check with the committed renderer is DONE;" in design
     assert (

@@ -140,7 +140,18 @@ def test_available_step_modules_and_remaining_work_are_explicit() -> None:
         "Calibration, closed-loop, recall, held-out and report are implemented today."
     ) in normal
     assert ("calibration, closed-loop, recall, held-out and report are implemented.") in normal
-    assert "- Run the required checks." in registration
+    open_items = registration.split("## Open before registration", 1)[1].split("\n## ", 1)[0]
+    assert [line for line in open_items.splitlines() if line.startswith("- ")][-2:] == [
+        "- Run the required checks.",
+        "- Confirm the Vertex prices and read date in Spending before creating the tag.",
+    ]
+    assert (
+        sum(
+            line.startswith("- ") and not line.startswith("- **DONE:**")
+            for line in open_items.splitlines()
+        )
+        == 2
+    )
     for name in ("steps.py", "simulation.py", "report.py"):
         assert f"| `src/zoon/interaction/{name}` | Existing today |" in registration
         assert (root / "src/zoon/interaction" / name).is_file()

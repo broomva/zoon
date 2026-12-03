@@ -356,9 +356,9 @@ rates on training groups for comparisons with `alone`.
 
 The alternatives shift the mean of the observed paired differences and keep
 their variation fixed. The H3 trials draw simulated groups from a finite pool
-generated with fits from the same training groups. These rates guide the comparison with
-`alone`; they do not give exact power for the two comparisons together. There is no
-training estimate for the comparison with `prompted`. The earlier
+generated with fits from the same training groups. These rates guide the
+comparison with `alone` and give no exact power for the two comparisons together.
+There is no training estimate for the comparison with `prompted`. The earlier
 measuring-stick power in [measure.md](../docs/interaction/measure.md) concerns
 different models.
 
@@ -687,8 +687,9 @@ with the longest possible earlier-round rendering repeated. Its printed output
 token column assumes one per call; it is not a measured output-token bound.
 Output costs zero at the fixed decision-model price.
 
-The prices in prompted.md and `src/zoon/pilot/prices.py` are 0.042 US dollars per
-million input tokens and zero per million output tokens, read on 2026-11-15.
+The prices in [prompted.md](../docs/interaction/prompted.md) and
+`src/zoon/pilot/prices.py` are 0.042 US dollars per million input tokens and zero
+per million output tokens, read on 2026-11-15.
 **Chat-model bound in US dollars: 2543.10329600.** The committed spending script
 produces this for one pass, including the recall requests, with at most 2048
 output tokens per call. Retries are paid from the same chat cap.
@@ -897,15 +898,18 @@ nothing and is not run closed loop.
   the design note's order of work.
 
 - **DONE:** the caps and chat bound are filled from the spending script's
-  output with dated chat prices. Vertex price confirmation remains due at registration.
-- Run the required checks.
+  output with dated chat prices.
 - **DONE:** the format check of the chat request with the committed renderer;
   see [Calls made before registration](registration.md#calls-made-before-registration).
-- Replacement of the path test by tests that bind every constant and number in
-  this file to the code.
-- Power and coverage under the registered rules, computed on training groups by
-  a committed script and quoted here. The script must reproduce the H2 training
-  estimate 0.0209 under the common scoring floor before registration.
+- **DONE:** tests bind the registered numbers to code and account for numbers
+  from the historical records. The path check still verifies file references.
+- **DONE:** power and coverage under the registered rules are computed on
+  training groups by a committed script and quoted here. The script reproduces
+  the H2 training estimate 0.0209 under the common scoring floor.
+- **DONE:** tests cover chat storage interruptions and unassigned game-log
+  paths. The [operator notes](../docs/interaction/running.md) cover running and resuming the test.
+- Run the required checks.
+- Confirm the Vertex prices and read date in Spending before creating the tag.
 
 ## What is not tested
 
@@ -914,8 +918,8 @@ punishment, communication or changing ties; decision timing, needs or decaying
 memory. No adequacy claim for behaviour beyond these summaries, no generalisation
 beyond these games, no authors' model fitted to all groups, and no classic decline
 of cooperation. These sessions have an uncertain end. The `prompted` arm asks
-for probabilities directly; asking for a written answer and mapping it to the
-bands afterwards was not tested.
+for probabilities directly, leaving the approach of asking for a written answer
+and mapping it to the bands afterwards untested.
 
 ## Deviations
 

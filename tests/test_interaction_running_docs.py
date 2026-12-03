@@ -40,7 +40,7 @@ def test_running_notes_show_accepted_commands(
         for block in re.findall(r"\n```sh\n(.*?)\n```", NOTES.read_text(), flags=re.S)
         for line in block.splitlines()
     ]
-    git_commands = []
+    git_commands: list[list[str]] = []
     for words in commands:
         if words[0] == "git":
             git_commands.append(words)

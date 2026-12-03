@@ -58,7 +58,7 @@ def normal(value: object) -> object:
         return token
 
 
-def literal_in(function: Callable[..., object], expression: str) -> tuple[object, ...]:
+def literal_in(function: Callable[..., object], expression: str) -> tuple[str, ...]:
     """Check a calculation with inline literals and read its numeric operands."""
     tree = ast.parse(dedent(inspect.getsource(function)))
     expected = ast.parse(expression, mode="eval").body
@@ -306,6 +306,11 @@ def word_rows() -> Iterable[Row]:
         ("the recalibration's five numbers", (len(prompted.Recalibration(1).numbers),)),
         ("once for each of the eight games", (len(games.GAMES),)),
         ("four times its bound", (budget.DECISION_CAP_MULTIPLE,)),
+        ("zero per million output tokens", (prices.DECISION.output_per_million,)),
+        (
+            "the first eight bytes",
+            literal_in(kernel.uniform, "hashlib.sha256(key.encode()).digest()[:8]")[-1:],
+        ),
         ("the fifth and 95th percentiles", (5,)),
         ("the four gating comparisons", (2 * (len(registered.FORMS) + 1 - 1),)),
         ("under the seven-game fits", (len(games.GAMES) - 1,)),
@@ -420,7 +425,7 @@ def test_registration_lists_every_numeric_token() -> None:
     fragments = [fragment for fragment, _ in rows()] + list(metadata_fragments)
     fragments += [fragment for fragment, reason in NON_CONSTANTS if reason]
     fragments += [fragment for fragment, _ in power_rows()]
-    covered = set().union(*(positions(fragment) for fragment in fragments))
+    covered = {span for fragment in fragments for span in positions(fragment)}
     unlisted = [
         TEXT[max(0, match.start() - 22) : match.end() + 24]
         for match in NUMBER.finditer(TEXT)
