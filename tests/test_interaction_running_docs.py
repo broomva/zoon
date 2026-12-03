@@ -58,6 +58,8 @@ def test_running_notes_show_accepted_commands(
         ("recall", None, None),
         ("held-out", None, None),
         ("report", None, None),
+        ("held-out", None, None),
+        ("report", None, None),
         ("held-out", "REASON", None),
         ("report", "REASON", None),
         ("closed-loop", None, "REASON"),

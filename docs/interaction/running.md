@@ -3,6 +3,8 @@
 Start from the repository root. The `registered-interaction` tag must identify
 the registered commit, and that commit must be HEAD or an ancestor of HEAD.
 Use a clean work tree, including untracked files that Git does not ignore.
+The guard also refuses ignored files under `src/` or `interaction/`, except
+for regular `.pyc` files inside `__pycache__` directories.
 Have the pinned sources and training file in place and use the locked
 environment with the dependencies for both services.
 
@@ -39,8 +41,16 @@ no-verdict outcomes and the reason. The commands also print the following detail
 Repeat an interrupted command with the same storage directory. The run keeps
 recorded answers and asks for missing ones. Once `held-out` first saves its start
 time, it has 30 days to finish, measured by the machine's UTC clock. If it runs
-out of time, run `report` to publish the scores already computed and both
-no-verdict outcomes. Interruptions before `held-out` have no time limit.
+out of time, repeat `held-out` once more to record the time-limit outcome.
+Then run `report` to publish the scores already computed and both no-verdict
+outcomes.
+
+```sh
+python -m zoon.interaction.run held-out
+python -m zoon.interaction.run report
+```
+
+Interruptions before `held-out` have no time limit.
 
 If a transcript has a torn final line, remove only the bytes after its last
 newline. If it has no newline, cut it back to empty. Record the cut and its byte

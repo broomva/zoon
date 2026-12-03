@@ -33,6 +33,7 @@ from zoon.interaction import (
     person,
     prompted,
     registered,
+    report,
     run,
     score,
     simulation,
@@ -283,6 +284,47 @@ def test_time_limit_keeps_first_start_and_saved_scores(
         assert state["payload"]["h2"]["prompted"]["estimate"] == 0.2
     with runner.guard.lock():
         runner.guard.before("report")
+
+
+def test_report_requires_held_out_to_record_the_time_limit(
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = datetime(2026, 1, 1, tzinfo=UTC)
+    now = started
+    runner.steps.clock = lambda: now
+    saved = held_out.comparison(np.array([0.023, -0.014, 0.037]), score.H2_THRESHOLD)
+
+    def interrupted(driver: steps.Steps) -> dict[str, object]:
+        assert now == started, "expired scoring must not restart"
+        driver.payload["h2"] = {"alone": saved}
+        driver.save()
+        raise ValueError("synthetic interruption")
+
+    monkeypatch.setattr(steps.Steps, "held_out", interrupted)
+    with pytest.raises(ValueError, match="synthetic interruption"):
+        runner.execute("held-out")
+    now += timedelta(days=30, seconds=1)
+
+    result = runner.guard.root / report.RESULT_PATH
+    with pytest.raises(clients.GuardRefusal, match="report requires completed steps"):
+        runner.execute("report")
+    assert not result.exists()
+
+    terminal = runner.execute("held-out")
+    assert terminal["status"] == "terminal"
+    assert terminal["reason"] == guard.Outcome.TIME_LIMIT.value
+    assert terminal["payload"]["h2"] == {"alone": saved}
+    assert terminal["payload"]["outcome"] == {
+        "H2": "no verdict",
+        "H3": "no verdict",
+        "reason": "TIME_LIMIT",
+    }
+
+    assert runner.execute("report")["status"] == "completed"
+    text = result.read_text()
+    assert "- H2: no verdict\n- H3: no verdict\n" in text
+    assert f"- Run ended: {guard.Outcome.TIME_LIMIT.value}" in text
+    assert "| H2 | alone | 0.023 | -0.014 | 0.037 | 0.0052 | yes | no | no verdict |" in text
 
 
 def test_held_out_normalizes_injected_local_clock(
