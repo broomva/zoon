@@ -3,7 +3,7 @@
 import json
 import shutil
 from collections.abc import Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -486,15 +486,14 @@ def test_report_rejects_invalid_simulation_slots(
     }
 
 
-@pytest.mark.parametrize(
-    ("delta", "matches"), [(0.0, True), (5e-13, True), (2e-12, False), (None, False)]
-)
-def test_prompted_matches_checks_each_late_intent(delta: float | None, matches: bool) -> None:
+def test_prompted_matches_checks_each_intent(monkeypatch: pytest.MonkeyPatch) -> None:
     game = GAMES["2-FE"]
+    monkeypatch.setattr(kernel, "ROUNDS", 3)
     amounts = registered.read_amounts()
     calibration = prompted.Recalibration(1.2, (0.1, 0.2, 0.3, 0.4))
     used = np.array([0.05, 0.1, 0.15, 0.3, 0.4])
     entries: dict[str, clients.Entry] = {}
+    keys: dict[tuple[int, int], str] = {}
     response = clients.Response(
         dict(zip(prompted.ANSWERS, used.tolist(), strict=True)), None, "", "decision", 2, 1
     )
@@ -502,16 +501,36 @@ def test_prompted_matches_checks_each_late_intent(delta: float | None, matches: 
     def agent(view: kernel.View) -> Floats:
         request = simulation.decision_request(view)
         key = decisions.request_key(request)
-        expected = calibration.apply(used)
-        if view.seat == 1 and len(view.history) == kernel.ROUNDS - 1:
-            if delta is None:
-                return expected
-            expected[2] += delta
+        keys[len(view.history), view.seat] = key
         entries[key] = clients.Entry(key, request, response)
-        return expected
+        return calibration.apply(used)
 
     game_log = kernel.play(game, [agent] * game.size, amounts, 13, "registered|2-FE|0")
-    assert report.prompted_matches(game_log, calibration, entries) is matches
+    assert len(keys) == len(entries) == kernel.ROUNDS * game.size
+    assert report.prompted_matches(game_log, calibration, entries)
+
+    for index, line in enumerate(game_log.log):
+        intent = json.loads(line)
+        if intent["kind"] != "intent":
+            continue
+        position = (intent["round"], intent["seat"])
+        missing = entries.copy()
+        del missing[keys[position]]
+        assert not report.prompted_matches(game_log, calibration, missing), position
+
+        returned: list[float] = intent["returned"]
+        for component, probability in enumerate(returned):
+            for delta, matches in ((5e-13, True), (2e-12, False)):
+                changed = returned.copy()
+                changed[component] = probability + delta
+                log = list(game_log.log)
+                log[index] = kernel.encoded({**intent, "returned": changed})
+                altered = replace(game_log, log=tuple(log))
+                assert report.prompted_matches(altered, calibration, entries) is matches, (
+                    position,
+                    component,
+                    delta,
+                )
 
 
 @pytest.mark.parametrize("fault", ["none", "channel", "peers"])
