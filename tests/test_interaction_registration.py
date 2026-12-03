@@ -412,6 +412,7 @@ def test_registration_lists_every_numeric_token() -> None:
     )
     fragments = [fragment for fragment, _ in rows()] + list(metadata_fragments)
     fragments += [fragment for fragment, reason in NON_CONSTANTS if reason]
+    fragments += [fragment for fragment, _ in power_rows()]
     covered = set().union(*(positions(fragment) for fragment in fragments))
     unlisted = [
         TEXT[max(0, match.start() - 22) : match.end() + 24]
@@ -419,3 +420,25 @@ def test_registration_lists_every_numeric_token() -> None:
         if match.span() not in covered
     ]
     assert not unlisted, unlisted
+
+
+def power_rows() -> Iterable[Row]:
+    paste = (ROOT / "docs/interaction/power.md").read_text().split("\n```\n")[1]
+    metrics = (
+        "coverage of the trial expectation",
+        "pass at zero",
+        "pass at half the out-of-fold effect",
+        "pass at the out-of-fold effect",
+    )
+    assert "| Hypothesis | " + " | ".join(name.capitalize() for name in metrics) + " |" in TEXT
+    for hypothesis in ("H2", "H3"):
+        recorded = dict(re.findall(rf"^\[{hypothesis}\] (.+) = (.+)$", paste, re.M))
+        values = [recorded[metric] for metric in metrics]
+        fragment = "| " + " | ".join((hypothesis, *values)) + " |"
+        yield fragment, tuple(number for value in values for number in numbers(value))
+
+
+def test_registration_power_quotes_the_recorded_output() -> None:
+    table = REGISTRATION.split("| Hypothesis |", 1)[1].split("\n\n", 1)[0]
+    rows_in_table = table.splitlines()[2:]
+    assert rows_in_table == [fragment for fragment, _ in power_rows()]

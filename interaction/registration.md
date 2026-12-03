@@ -342,13 +342,21 @@ registered H2 interval is about as wide as the note's, but the H2 figure
 overstates too, because the estimate under the common floor is smaller: 0.0209
 against 0.0253. At this number of groups
 the interval condition is the binding one for the comparisons with `alone`.
-Power and coverage under the rules fixed here are to be computed on training
-groups by a committed script and quoted here before registration. The quoted
-figures are not power for both comparisons together. The earlier measuring-stick power
-in [measure.md](../docs/interaction/measure.md) concerns different models.
-No training estimate exists against `prompted`: its calls so far used made-up
-histories only, as recorded under Models and in
-[prompted.md](../docs/interaction/prompted.md). No power is stated for it.
+The committed [power script's output](../docs/interaction/power.md) gives these
+rates on training groups for comparisons with `alone`.
+
+| Hypothesis | Coverage of the trial expectation | Pass at zero | Pass at half the out-of-fold effect | Pass at the out-of-fold effect |
+|---|---|---|---|---|
+| H2 | 0.946 (se 0.001) | 0.033 (se 0.001) | 0.626 (se 0.002) | 0.990 (se 0.000) |
+| H3 | 0.955 (se 0.003) | 0.023 (se 0.002) | 0.573 (se 0.007) | 0.987 (se 0.002) |
+
+The alternatives shift the mean of the observed paired differences and keep
+their variation fixed. The H3 trials draw simulated groups from a finite pool
+generated with fits from the same training groups. These rates guide the comparison with
+`alone`; they do not give exact power for the two comparisons together. There is no
+training estimate for the comparison with `prompted`. The earlier
+measuring-stick power in [measure.md](../docs/interaction/measure.md) concerns
+different models.
 
 ## The coded arms
 
