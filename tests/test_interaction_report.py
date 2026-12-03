@@ -89,6 +89,23 @@ def test_report_dispatch_never_opens_calling_sessions_or_the_second_seal(
     forbidden.assert_not_called()
 
 
+def test_report_command_announces_replacing_stale_result(
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    save_prior(runner, terminal="calibrate")
+    monkeypatch.setattr(run, "Run", Mock(return_value=runner))
+    assert run.main(["report"]) == 0
+    path = runner.guard.root / report.RESULT_PATH
+    saved = path.read_bytes()
+    assert "Rewrote" not in capsys.readouterr().out
+    path.write_bytes(b"stale result")
+    assert run.main(["report"]) == 0
+    assert path.read_bytes() == saved
+    assert "[report] Result changed. Rewrote the existing file." in capsys.readouterr().out
+    assert run.main(["report"]) == 0
+    assert "Rewrote" not in capsys.readouterr().out
+
+
 def test_report_requires_finished_prerequisites(runner: run.Run) -> None:
     with pytest.raises(clients.GuardRefusal, match="report requires completed steps"):
         runner.execute("report")
@@ -707,6 +724,13 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
         ["alone", "0.0", "-0.2", "0.9"],
         ["prompted", "0.2", "-0.1", "0.3"],
     ]
+    assert (
+        "## H3 summary differences\n\n"
+        "For each game and replicate, draw n_g - 1 held-out groups with replacement "
+        "and 50 of the 100 simulated group numbers without replacement, using the "
+        "same draws for every arm. Apply the fixed per-summary game weights and take "
+        "the 2.5th and 97.5th percentiles of the differences.\n\n| "
+    ) in text
     assert table_rows(text, "H3 summary differences") == [
         ["alone", "movement", "-0.5", "-0.99", "0.19"],
     ]

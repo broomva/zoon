@@ -326,8 +326,9 @@ class Steps:
                 report_before_repairs=digest(render(prior)) if prior is not None else None,
             )
             path = self.guard.root / report.RESULT_PATH
-            self.write_report(path, raw)
-            if old and old["payload"]["digest"] != result["payload"]["digest"]:
+            if self.write_report(path, raw):
+                print("[report] Result changed. Rewrote the existing file.")
+            elif old and old["payload"]["digest"] != result["payload"]["digest"]:
                 print("[report] Result changed after a declared repair.")
             return result
 
@@ -416,11 +417,12 @@ class Steps:
             rebuild(kernel.GAMES[cell], group, expected)
 
     @staticmethod
-    def write_report(path: Path, raw: bytes) -> None:
+    def write_report(path: Path, raw: bytes) -> bool:
         if path.is_symlink() or path.parent.resolve() != path.parent:
             raise clients.GuardRefusal("report output cannot use a symlink")
-        if path.is_file() and path.read_bytes() == raw:
-            return
+        existed = path.is_file()
+        if existed and path.read_bytes() == raw:
+            return False
         path.parent.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
             temporary = Path(handle.name)
@@ -437,6 +439,7 @@ class Steps:
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
+        return existed
 
     def _utc_now(self) -> datetime:
         return self.clock().astimezone(UTC)

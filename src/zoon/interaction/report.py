@@ -252,6 +252,10 @@ def scores(held: Mapping[str, Any], outcome: Mapping[str, str], chat_usable: boo
                 if arm != "chat" or chat_usable
                 for summary, row in sorted(values.items())
             ],
+            "For each game and replicate, draw n_g - 1 held-out groups with replacement "
+            "and 50 of the 100 simulated group numbers without replacement, using the "
+            "same draws for every arm. Apply the fixed per-summary game weights and take "
+            "the 2.5th and 97.5th percentiles of the differences.",
         )
     )
     lines.extend(
