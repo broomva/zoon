@@ -315,18 +315,6 @@ def test_ensemble_is_indexed_by_simulated_group_number() -> None:
         )
 
 
-def test_digest_matching_unreplayable_log_preserves_h2(
-    runner: run.Run, monkeypatch: pytest.MonkeyPatch, reduced_intervals: None, stub_chance: None
-) -> None:
-    monkeypatch.setattr(steps.Steps, "open_loop", observed_scores)
-
-    result = runner.execute("held-out")
-    assert result["status"] == "completed"
-    assert result["payload"]["h2"]["prompted"]["estimate"] == 0
-    assert result["payload"]["outcome"] == {"H2": "failed", "H3": "no verdict"}
-    assert result["payload"]["h3"] == {}
-
-
 def test_chat_game_rebuild_uses_verified_transcript_and_saved_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -913,8 +901,10 @@ def test_held_out_comparison_includes_threshold_and_excludes_zero(threshold: flo
     assert below["verdict"] == "failed"
 
 
-@pytest.mark.parametrize("fault", ["game", "size", "number", "summary"])
-def test_guarded_log_must_replay_into_its_own_slot(
+@pytest.mark.parametrize(
+    "fault", ["game", "size", "number", "summary", "unreplayable", "missing", "extra", "duplicate"]
+)
+def test_invalid_simulation_log_preserves_h2(
     runner: run.Run,
     monkeypatch: pytest.MonkeyPatch,
     fault: str,
@@ -929,7 +919,8 @@ def test_guarded_log_must_replay_into_its_own_slot(
 
     table = registered.read_amounts()
     payload: dict[str, Any] = {"digests": {}, "simulations": {arm: [] for arm in BANDS}}
-    damaged = "closed-loop/alone/2-FE/0.jsonl"
+    directory = (runner.guard.directory / "closed-loop").relative_to(runner.guard.storage)
+    damaged = (directory / "alone/2-FE/0.jsonl").as_posix()
     damaged_rounds: data.Rounds = ()
 
     def probability(view: kernel.View) -> Floats:
@@ -938,7 +929,9 @@ def test_guarded_log_must_replay_into_its_own_slot(
     for cell, game in GAMES.items():
         for number in range(4):
             for arm in BANDS:
-                name = f"closed-loop/{arm}/{cell}/{number}.jsonl"
+                name = (directory / arm / cell / f"{number}.jsonl").as_posix()
+                if name == damaged and fault == "missing":
+                    continue
                 output = kernel.play(
                     game,
                     [probability] * game.size,
@@ -947,7 +940,7 @@ def test_guarded_log_must_replay_into_its_own_slot(
                     f"registered|{cell}|{number}",
                     open_channel=arm != "alone",
                 )
-                if name == damaged:
+                if name == damaged and fault in ("game", "size", "number", "summary"):
                     game_cell = {"game": "2-EI", "size": "4-FE"}.get(fault, cell)
                     log_number = 1 if fault == "number" else number
                     other = GAMES[game_cell]
@@ -962,9 +955,21 @@ def test_guarded_log_must_replay_into_its_own_slot(
                     damaged_rounds = kernel.replay(output.bytes).rounds
                 dest = runner.guard.storage / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(output.bytes)
-                payload["digests"][name] = guard.digest(output.bytes)
+                raw = (
+                    b"invalid log\n"
+                    if name == damaged and fault == "unreplayable"
+                    else output.bytes
+                )
+                dest.write_bytes(raw)
+                payload["digests"][name] = guard.digest(raw)
                 payload["simulations"][arm].append(name)
+                if name == damaged and fault in ("extra", "duplicate"):
+                    filename = "4.jsonl" if fault == "extra" else "00.jsonl"
+                    extra = dest.with_name(filename)
+                    extra.write_bytes(raw)
+                    payload["digests"][extra.relative_to(runner.guard.storage).as_posix()] = (
+                        guard.digest(raw)
+                    )
     original_state = runner.guard.state
 
     def state(step: str) -> dict[str, Any] | None:

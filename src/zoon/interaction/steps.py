@@ -374,18 +374,23 @@ class Steps:
         if closed is None:
             return {}
         payload = closed["payload"]
-        digests = payload.get("digests", {})
-        slots = simulation.expected_band_logs(self.guard)
-        checks = {f"game log {name} (missing slot)": "failed" for name in slots.keys() - digests}
+        logs, faults = simulation.band_inventory(
+            self.guard, payload, complete=closed["status"] == "completed"
+        )
+        checks: dict[str, str] = {}
         store = simulation.Store(self.guard, payload, self.save)
         entries = self.guard.transcripts["decision"].entries
         calibration = None
-        for name, expected in sorted(digests.items()):
-            arm = slots.get(name)
-            if arm is None:
-                store.read(name, expected)
-                checks[f"game log {name} (unexpected slot)"] = "failed"
-                continue
+        for arm_faults in faults.values():
+            for name, reason in arm_faults.items():
+                if name in payload["digests"]:
+                    store.read(name, payload["digests"][name])
+                checks[f"game log {name} ({reason})"] = "failed"
+        for name, arm, expected in sorted(
+            (name, arm, expected)
+            for arm, digests in logs.items()
+            for name, expected in digests.items()
+        ):
             try:
                 replayed, _ = simulation.replay_band(store, name, expected, arm)
             except simulation.ReplayFault:

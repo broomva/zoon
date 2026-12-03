@@ -28,14 +28,35 @@ class ReplayFault(ValueError):
     """A guarded band log cannot be replayed into its registered slot."""
 
 
-def expected_band_logs(guard: Guard) -> dict[str, str]:
+def band_inventory(
+    guard: Guard, payload: dict[str, Any], *, complete: bool
+) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
+    """Read the digest inventory and check recorded paths against the registered slots."""
     directory = guard.directory.relative_to(guard.storage) / "closed-loop"
-    return {
+    registered_slots = {
         (directory / arm / cell / f"{number}.jsonl").as_posix(): arm
         for arm in BAND_ARMS
         for cell in GAMES
         for number in range(score.SIMULATED_GROUPS)
     }
+    digests: dict[str, str] = payload.get("digests", {})
+    logs: dict[str, dict[str, str]] = {arm: {} for arm in BAND_ARMS}
+    faults: dict[str, dict[str, str]] = {arm: {} for arm in BAND_ARMS}
+    if complete:
+        for name in sorted(registered_slots.keys() - digests):
+            faults[registered_slots[name]][name] = "missing slot"
+    for name, expected in sorted(digests.items()):
+        if name in registered_slots:
+            logs[registered_slots[name]][name] = expected
+            continue
+        path = PurePosixPath(name)
+        reason = "unexpected slot"
+        if path.suffix == ".jsonl" and path.stem.isdecimal():
+            canonical = path.with_stem(path.stem.lstrip("0") or "0").as_posix()
+            if canonical in registered_slots and canonical in digests:
+                reason = "duplicate slot"
+        faults.setdefault(path.parent.parent.name, {})[name] = reason
+    return logs, faults
 
 
 def replay_band(store: Store, name: str, expected: str, arm: str) -> tuple[kernel.Run, Floats]:

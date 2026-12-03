@@ -36,8 +36,7 @@ from zoon.pilot import clients
 
 
 @pytest.fixture
-def runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> run.Run:
-    monkeypatch.setattr(simulation, "GAMES", {})
+def registered_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> run.Run:
     monkeypatch.setattr(budget, "chat_cap", lambda: budget.Decimal(2544))
     monkeypatch.setattr(report, "null_checks", Mock(return_value={"Synthetic null check": True}))
     root = repository(tmp_path / "repo", tag=False)
@@ -45,6 +44,12 @@ def runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> run.Run:
     commit(root, "Ignore generated result")
     git(root, "tag", guard.TAG)
     return run.Run(root, client=clients.StubClient("decision"))
+
+
+@pytest.fixture
+def runner(registered_runner: run.Run, monkeypatch: pytest.MonkeyPatch) -> run.Run:
+    monkeypatch.setattr(simulation, "GAMES", {})
+    return registered_runner
 
 
 def save_prior(
@@ -421,6 +426,39 @@ def test_terminal_report_keeps_partial_scores_without_comparison_verdicts(
     assert_comparison_verdicts(text, ["no verdict"] * 4)
 
 
+@pytest.mark.parametrize("outcome", [guard.Outcome.CAP, guard.Outcome.WITHDRAWN])
+def test_terminal_closed_loop_replays_only_recorded_logs(
+    registered_runner: run.Run, monkeypatch: pytest.MonkeyPatch, outcome: guard.Outcome
+) -> None:
+    gate = registered_runner.guard
+    monkeypatch.setattr(score, "SIMULATED_GROUPS", 1)
+    payload: dict[str, Any] = {}
+    store = simulation.Store(gate, payload, lambda: None)
+    directory = gate.root / "interaction"
+    amounts = registered.read_amounts(directory / "amounts.json", directory / "data-manifest.json")
+
+    def uniform(view: kernel.View) -> Floats:
+        return np.full(5, 0.2)
+
+    for cell, game in GAMES.items():
+        played = kernel.play(game, [uniform] * game.size, amounts, 13, f"registered|{cell}|0")
+        payload["digests"].update(store.record("zoon", cell, (played,)))
+    save_prior(
+        registered_runner,
+        terminal="closed-loop",
+        outcome=outcome,
+        payloads={"closed-loop": payload},
+    )
+
+    registered_runner.execute("report")
+    text = (gate.root / report.RESULT_PATH).read_text()
+    assert "- H2: no verdict\n- H3: no verdict\n" in text
+    assert f"- Run ended: {outcome.value}\n" in text
+    assert "missing slot" not in text
+    for name in payload["digests"]:
+        assert f"- game log {name}: passed\n" in text
+
+
 @pytest.mark.parametrize(
     ("fault", "relative_path", "detail"),
     [
@@ -428,7 +466,7 @@ def test_terminal_report_keeps_partial_scores_without_comparison_verdicts(
         ("closed prompted", "prompted/2-FE/0.jsonl", ""),
         ("missing", "prompted/2-FE/0.jsonl", " (missing slot)"),
         ("extra", "prompted/2-FE/1.jsonl", " (unexpected slot)"),
-        ("duplicate", "prompted/2-FE/00.jsonl", " (unexpected slot)"),
+        ("duplicate", "prompted/2-FE/00.jsonl", " (duplicate slot)"),
         ("deep nesting", "prompted/2-FE/0.jsonl", ""),
     ],
 )

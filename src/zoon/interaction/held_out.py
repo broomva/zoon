@@ -118,12 +118,15 @@ def band_ensembles(
     store: simulation.Store, payload: dict[str, Any]
 ) -> dict[str, dict[str, Floats]]:
     arms: dict[str, dict[str, Floats]] = {}
-    for arm in simulation.BAND_ARMS:
+    logs, faults = simulation.band_inventory(store.guard, payload, complete=True)
+    for arm, digests in logs.items():
+        if faults[arm]:
+            continue
         try:
             arms[arm] = _ensemble(
-                payload["simulations"][arm],
-                lambda name, _cell, _number, arm=arm: simulation.replay_band(
-                    store, name, payload["digests"][name], arm
+                tuple(digests),
+                lambda name, _cell, _number, arm=arm, digests=digests: simulation.replay_band(
+                    store, name, digests[name], arm
                 )[1],
             )
         except simulation.ReplayFault:
