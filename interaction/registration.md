@@ -901,8 +901,9 @@ nothing and is not run closed loop.
   output with dated chat prices.
 - **DONE:** the format check of the chat request with the committed renderer;
   see [Calls made before registration](registration.md#calls-made-before-registration).
-- **DONE:** tests bind the registered numbers to code and account for numbers
-  from the historical records. The path check still verifies file references.
+- **DONE:** tests bind each occurrence of a number written in digits or in words
+  to code, or list the number with its occurrence count and why it is not a code
+  constant. The path check still verifies file references.
 - **DONE:** power and coverage under the registered rules are computed on
   training groups by a committed script and quoted here. The script reproduces
   the H2 training estimate 0.0209 under the common scoring floor.
