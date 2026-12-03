@@ -34,6 +34,7 @@ from zoon.interaction.data import Group
 from zoon.interaction.games import GAMES, ROUNDS, Game
 from zoon.pilot import recognition
 
+RUN = False
 MODEL = chat_prices.HIGH.model
 LOCATION = "global"
 TEMPERATURE = 1.0
@@ -122,6 +123,7 @@ def estimate(text: str) -> Decimal:
 
 
 class Cause(Enum):
+    NOT_RUN = "chat unusable: not run"
     REPLIES = "chat unusable: three unusable replies for one decision"
     WITHDRAWN = "chat unusable: model withdrawn"
     VERSION = "chat unusable: model version changed or invalid first version"
@@ -966,14 +968,16 @@ class RecallResult(Sequence[Recall]):
         return self.replies[index]
 
 
-def read_recall(transcript: Transcript) -> tuple[Recall, ...]:
+def read_recall(transcript: Transcript | None) -> tuple[Recall, ...]:
     """Derive all recall labels and string-match flags without a client."""
-    transcript.usable()
+    if transcript is not None:
+        transcript.usable()
+    entries = transcript.entries if transcript is not None else {}
     replies: list[Recall] = []
-    version = next((e.response.version for e in transcript.entries.values()), None)
+    version = next((e.response.version for e in entries.values()), None)
     for cell in sorted(GAMES):
         key = Identity(cell, "recall", 0, 0, 1, "recall")
-        entry = transcript.entries.get(key)
+        entry = entries.get(key)
         if entry and entry.request_digest != digest(prompted.recall(GAMES[cell])):
             raise GuardRefusal("chat recall request changed on resume")
         response = entry.response if entry else None
@@ -986,7 +990,7 @@ def read_recall(transcript: Transcript) -> tuple[Recall, ...]:
                 cell,
                 response,
                 bool(response and not invalid and recognition.flagged(response.text, RECALL_KEYS)),
-                transcript.lines.get(key),
+                transcript.lines.get(key) if transcript is not None else None,
                 label,
                 digest(entry.bytes.decode()) if entry else None,
             )

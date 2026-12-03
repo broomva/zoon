@@ -177,9 +177,12 @@ def guarded_output(storage: Path, name: str, expected: object) -> bytes:
 
 
 class Guard:
-    def __init__(self, root: Path, *, stub: bool = False, storage: Path | None = None) -> None:
+    def __init__(
+        self, root: Path, *, stub: bool = False, storage: Path | None = None, run_chat: bool = True
+    ) -> None:
         self.root = root.resolve()
         self.mode = "stub" if stub else "live"
+        self.run_chat = run_chat
         # An explicit alternate data directory is useful for an isolated rehearsal.
         self.storage = (storage or self.root / "data" / "interaction").resolve()
         if not stub and self.storage != self.root / "data" / "interaction":
@@ -277,7 +280,8 @@ class Guard:
         return checkpoint(self.transcripts[family], keys)
 
     def before(self, step: str, repair: str | None = None) -> None:
-        operator_reason(repair)
+        if self.run_chat:
+            operator_reason(repair)
         self._require_lock()
         self.activation += 1
         self.checked_step = None
