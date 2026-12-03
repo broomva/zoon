@@ -1,6 +1,5 @@
 """Inputs and scoring for the guarded held-out step."""
 
-import json
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import Any, TypedDict
@@ -20,7 +19,7 @@ from zoon.interaction import (
     simulation,
 )
 from zoon.interaction.games import GAMES
-from zoon.interaction.guard import Guard, digest
+from zoon.interaction.guard import Guard
 from zoon.interaction.measure import Floats
 
 
@@ -91,10 +90,6 @@ def prompted_scores(
     return score.Decisions(observed.group, observed.chosen, recalibration.apply(used))
 
 
-class ReplayFault(ValueError):
-    """A guarded band log matched its digest but could not be replayed."""
-
-
 def ensemble(
     names: Sequence[str], rebuild: Callable[[str, str, int], kernel.Run]
 ) -> dict[str, Floats]:
@@ -122,28 +117,19 @@ def _ensemble(
 def band_ensembles(
     store: simulation.Store, payload: dict[str, Any]
 ) -> dict[str, dict[str, Floats]]:
-    def replay_summary(name: str, cell: str, number: int) -> Floats:
-        raw = store.read(name, payload["digests"][name])
-        try:
-            run = kernel.replay(raw)
-        except (ValueError, LookupError, TypeError, ArithmeticError):
-            raise ReplayFault("guarded game log could not be replayed") from None
-        header = json.loads(run.log[0])
-        if (
-            header["cell"] != cell
-            or header["group"] != f"{score.SIMULATION_PREFIX}|{cell}|{number}"
-        ):
-            raise ReplayFault("guarded game log belongs to a different slot")
-        try:
-            return compare.summaries(run.rounds, GAMES[cell])
-        except Exception as error:
-            raise ReplayFault("guarded game log could not be summarized") from error
-
     arms: dict[str, dict[str, Floats]] = {}
-    for arm in ("zoon", "alone", "prompted"):
+    logs, faults = simulation.band_inventory(store.guard, payload, complete=True)
+    for arm, digests in logs.items():
+        if faults[arm]:
+            continue
         try:
-            arms[arm] = _ensemble(payload["simulations"][arm], replay_summary)
-        except ReplayFault:
+            arms[arm] = _ensemble(
+                tuple(digests),
+                lambda name, _cell, _number, arm=arm, digests=digests: simulation.replay_band(
+                    store, name, digests[name], arm
+                )[1],
+            )
+        except simulation.ReplayFault:
             continue
     return arms
 
@@ -151,16 +137,11 @@ def band_ensembles(
 def chat_ensemble(
     transcript: chat.Transcript, record: Mapping[str, Any], logs: Mapping[str, str]
 ) -> dict[str, Floats]:
-    verified = chat.replay_transcript(transcript, record["digest"])
-    if len(transcript.entries) + 1 != record["lines"]:
-        raise chat.Unusable(chat.Cause.REPLAY)
+    recorded_game = chat.recorded_game_rebuilder(transcript, record["digest"], record["lines"])
 
     def rebuild(name: str, cell: str, number: int) -> kernel.Run:
         group = f"{score.SIMULATION_PREFIX}|{cell}|{number}"
-        run = chat.rebuild(GAMES[cell], group, verified)
-        if digest(run.bytes) != logs[name]:
-            raise chat.Unusable(chat.Cause.REPLAY)
-        return run
+        return recorded_game(GAMES[cell], group, logs[name])
 
     return ensemble(tuple(logs), rebuild)
 

@@ -1,13 +1,28 @@
 """Guarded simulation and recognition steps, with durable chat-only endings."""
 
+import os
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
-from zoon.interaction import budget, chat, data, decisions, held_out, score, simulation
+from zoon.interaction import (
+    budget,
+    chat,
+    data,
+    decisions,
+    held_out,
+    kernel,
+    registered,
+    report,
+    score,
+    simulation,
+)
 from zoon.interaction.guard import (
+    ORDER,
     Guard,
     Outcome,
     StateReplacedError,
@@ -276,6 +291,160 @@ class Steps:
                 if isinstance(error, decisions.StorageFault):
                     raise clients.StepFailure("could not persist decision transcript") from None
                 raise
+
+    def publish_report(self, repair: str | None) -> dict[str, Any]:
+        with self.guard.lock():
+            self.guard.before("report", repair)
+            states = [state for name in ORDER[:-1] if (state := self.guard.state(name))]
+            replay = self.replay_bands()
+            outcome = report.verdicts(states, replay)
+            directory = self.guard.root / "interaction"
+            manifest = directory / "data-manifest.json"
+            laws = registered.read_fitted(directory / "fitted.json", manifest)
+            amounts = registered.read_amounts(directory / "amounts.json", manifest)
+            chat_status = self.report_chat_status(states)
+            null = report.null_checks(laws["zoon"], amounts)
+            fitted = {arm: law.candidate.count for arm, law in laws.items()}
+
+            def render(record: report.Record) -> bytes:
+                return report.render(outcome, replay, null, states, fitted, record, chat_status)
+
+            record = report.Record(
+                self.guard.registered_commit,
+                {n: v for n, v in self.guard.differences.items() if n != report.RESULT_PATH},
+                self.guard.repairs,
+            )
+            raw = render(record)
+            chat.protect(raw.decode())
+            old = self.guard.state("report")
+            prior = self.report_before_repairs(record, old)
+            result = self.guard.save(
+                "report",
+                {"outcome": outcome, "digest": digest(raw), "chat": chat_status},
+                families=("decision", "chat"),
+                status="completed",
+                report_before_repairs=digest(render(prior)) if prior is not None else None,
+            )
+            path = self.guard.root / report.RESULT_PATH
+            if self.write_report(path, raw):
+                print("[report] Result changed. Rewrote the existing file.")
+            elif old and old["payload"]["digest"] != result["payload"]["digest"]:
+                print("[report] Result changed after a declared repair.")
+            return result
+
+    @staticmethod
+    def report_before_repairs(
+        record: report.Record, old: dict[str, Any] | None
+    ) -> report.Record | None:
+        if old is None:
+            return None
+        count = next((r["number"] for r in record.repairs if r["digest"] == old["repair"]), 0)
+        new_repairs = record.repairs[count:]
+        if not new_repairs:
+            return None
+        # Rebuild with only the new repairs undone. Other changes must still match the old digest.
+        differences = dict(record.differences)
+        for repair in new_repairs:
+            for name in repair["files"]:
+                if name in old["differences"]:
+                    differences[name] = old["differences"][name]
+                else:
+                    differences.pop(name, None)
+        return report.Record(record.registered, differences, record.repairs[:count])
+
+    def report_chat_status(self, states: list[dict[str, Any]]) -> dict[str, str | None]:
+        status = report.chat_status(states)
+        if status["status"] != "usable":
+            return status
+        try:
+            self.replay_chat(states)
+        except (
+            chat.Unusable,
+            chat.GuardRefusal,
+            chat.Interruption,
+            ValueError,
+            LookupError,
+            TypeError,
+        ):
+            return {"status": "unusable", "cause": chat.Cause.REPLAY.name}
+        return status
+
+    def replay_bands(self) -> dict[str, str]:
+        closed = self.guard.state("closed-loop")
+        if closed is None:
+            return {}
+        payload = closed["payload"]
+        logs, faults = simulation.band_inventory(
+            self.guard, payload, complete=closed["status"] == "completed"
+        )
+        checks: dict[str, str] = {}
+        store = simulation.Store(self.guard, payload, self.save)
+        entries = self.guard.transcripts["decision"].entries
+        calibration = None
+        for arm_faults in faults.values():
+            for name, reason in arm_faults.items():
+                if name in payload["digests"]:
+                    store.read(name, payload["digests"][name])
+                checks[f"game log {name} ({reason})"] = "failed"
+        for name, arm, expected in sorted(
+            (name, arm, expected)
+            for arm, digests in logs.items()
+            for name, expected in digests.items()
+        ):
+            try:
+                replayed, _ = simulation.replay_band(store, name, expected, arm)
+            except simulation.ReplayFault:
+                checks[f"game log {name}"] = "failed"
+                continue
+            checks[f"game log {name}"] = "passed"
+            if arm == "prompted":
+                if calibration is None:
+                    calibration = simulation.read_recalibration(self.guard)
+                try:
+                    matched = report.prompted_matches(replayed, calibration, entries)
+                except Exception:
+                    matched = False
+                checks[f"prompted transcript {name}"] = "passed" if matched else "failed"
+        return checks
+
+    def replay_chat(self, states: list[dict[str, Any]]) -> None:
+        receipt = report.payload_for(states, "recall")["chat"]["transcript"]
+        rebuild = chat.recorded_game_rebuilder(
+            self.transcript(), receipt["digest"], receipt["lines"]
+        )
+        logs = report.payload_for(states, "closed-loop").get("chat_logs", {})
+        if not logs:
+            raise chat.Unusable(chat.Cause.REPLAY)
+        for name, expected in sorted(logs.items()):
+            path = Path(name)
+            cell = path.parent.name
+            group = f"{score.SIMULATION_PREFIX}|{cell}|{int(path.stem)}"
+            rebuild(kernel.GAMES[cell], group, expected)
+
+    @staticmethod
+    def write_report(path: Path, raw: bytes) -> bool:
+        if path.is_symlink() or path.parent.resolve() != path.parent:
+            raise clients.GuardRefusal("report output cannot use a symlink")
+        existed = path.is_file()
+        if existed and path.read_bytes() == raw:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            try:
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+                handle.close()
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+        descriptor = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        return existed
 
     def _utc_now(self) -> datetime:
         return self.clock().astimezone(UTC)

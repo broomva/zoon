@@ -518,7 +518,8 @@ lists the report's output path outside the registered inputs.
 | `src/zoon/interaction/guard.py` | Existing today | Run guards, repairs, state and lock |
 | `src/zoon/interaction/decisions.py` | Existing today | Budgeted decision calls and append-only records |
 | `src/zoon/interaction/chat.py` | Existing today | Chat requests, client, transcript, replay and recall |
-| `docs/interaction/result.md` | Added by the analysis code | The report, outside the registered directory |
+| `src/zoon/interaction/report.py` | Existing today | Result rendering and null checks |
+| `docs/interaction/result.md` | Added by the analysis code | Written by `run report` outside the registered directory |
 | `interaction/chat-requests/` | Existing today | Committed chat request fixtures |
 | `src/zoon/interaction/service_answers.py` | Existing today | Service-answer table regeneration |
 | `interaction/service-answers.md` | Existing today | Generated service-answer outcomes |
@@ -529,10 +530,10 @@ These paths do not exist today and are exempt from the existing-path check:
 
 - `docs/interaction/result.md`
 
-The run module dispatches calibration, closed-loop, recall and held-out today. The existing spending script
+The run module dispatches calibration, closed-loop, recall, held-out and report today. The existing spending script
 `src/zoon/interaction/budget.py` produces both bounds. The second sealing step,
-scoring and intervals, run guards, step state, calibration, closed-loop, recall and held-out
-are implemented. The report remains open work. A material-regeneration test must compare registered instructions,
+scoring and intervals, run guards, step state, calibration, closed-loop, recall, held-out and report
+are implemented. A material-regeneration test must compare registered instructions,
 fixtures and the amount table with their committed bytes; the fit test uses the
 probability tolerance above.
 
@@ -697,7 +698,7 @@ The current script's proposed ceiling and pilot cap do not fix this run's caps.
 ## Order of work
 
 Merge the registration, analysis code and registered materials, then create the
-tag as specified above. Calibration, closed-loop, recall and held-out are implemented today. The report remains a requirement.
+tag as specified above. Calibration, closed-loop, recall, held-out and report are implemented today.
 Run them in this order:
 
 1. `python -m zoon.interaction.run calibrate`: make the recalibration calls and the
@@ -879,7 +880,7 @@ nothing and is not run closed loop.
 
 - **DONE:** the caps and chat bound are filled from the spending script's
   output with dated chat prices. Vertex price confirmation remains due at registration.
-- The report, including the path marked as added above, and the required checks.
+- Run the required checks.
 - **DONE:** the format check of the chat request with the committed renderer;
   see [Calls made before registration](registration.md#calls-made-before-registration).
 - Replacement of the path test by tests that bind every constant and number in

@@ -3,14 +3,23 @@
 import ast
 import inspect
 import re
-from dataclasses import replace
 from types import ModuleType
 
 import numpy as np
 import pytest
 
 from tests.test_interaction_score import ensembles, synthetic
-from zoon.interaction import compare, data, kernel, measure, person, power, registered, score
+from zoon.interaction import (
+    compare,
+    data,
+    kernel,
+    measure,
+    person,
+    power,
+    registered,
+    report,
+    score,
+)
 from zoon.interaction.games import GAMES, ROUNDS, Game
 from zoon.interaction.measure import Floats
 
@@ -285,36 +294,10 @@ def test_changed_required_training_h2_stops() -> None:
 
 def test_committed_null_channel_controls() -> None:
     laws, amounts = registered.read_fitted(), registered.read_amounts()
-    law = laws["zoon"]
-    numbers = law.numbers.copy()
-    numbers[2 * law.candidate.phase_size + law.candidate.features.index("others")] = 0
-    null = replace(law, numbers=numbers)
-    for cell in sorted(GAMES):
-        game = GAMES[cell]
-        for n in range(score.SIMULATED_GROUPS):
-            runs = [
-                kernel.play(
-                    game,
-                    [kernel.Coded(null) for _ in range(game.size)],
-                    amounts,
-                    score.SEED,
-                    f"registered|{cell}|{n}",
-                    open_channel=opened,
-                )
-                for opened in (True, False)
-            ]
-            assert runs[0].rounds == runs[1].rounds
-            import json
-
-            intents = [
-                [
-                    (row["band"], row["points"])
-                    for line in run.log
-                    if (row := json.loads(line))["kind"] == "intent"
-                ]
-                for run in runs
-            ]
-            assert intents[0] == intents[1]
+    assert report.null_checks(laws["zoon"], amounts) == {
+        "Zero others' weight preserves bands and points": True,
+        "Replacing peers' play preserves closed-channel probabilities": True,
+    }
 
 
 def test_power_targets_the_printed_training_effect_rather_than_pool_truth() -> None:

@@ -1,9 +1,12 @@
 """Closed-loop logs from the committed arms and transcript-backed model answers."""
 
+from __future__ import annotations
+
+import json
 import os
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Condition
 from typing import Any
 
@@ -18,6 +21,66 @@ from zoon.pilot import clients
 # Groups enter the shared session in order, including with more workers. This
 # preserves transcript line references and the stateful stub stream on resume.
 CHAT_THREADS = 1
+BAND_ARMS = ("zoon", "alone", "prompted")
+
+
+class ReplayFault(ValueError):
+    """A guarded band log cannot be replayed into its registered slot."""
+
+
+def band_inventory(
+    guard: Guard, payload: dict[str, Any], *, complete: bool
+) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
+    """Read the digest inventory and check recorded paths against the registered slots."""
+    directory = guard.directory.relative_to(guard.storage) / "closed-loop"
+    registered_slots = {
+        (directory / arm / cell / f"{number}.jsonl").as_posix(): arm
+        for arm in BAND_ARMS
+        for cell in GAMES
+        for number in range(score.SIMULATED_GROUPS)
+    }
+    digests: dict[str, str] = payload.get("digests", {})
+    logs: dict[str, dict[str, str]] = {arm: {} for arm in BAND_ARMS}
+    faults: dict[str, dict[str, str]] = {arm: {} for arm in BAND_ARMS}
+    if complete:
+        for name in sorted(registered_slots.keys() - digests):
+            faults[registered_slots[name]][name] = "missing slot"
+    for name, expected in sorted(digests.items()):
+        if name in registered_slots:
+            logs[registered_slots[name]][name] = expected
+            continue
+        path = PurePosixPath(name)
+        reason = "unexpected slot"
+        if path.suffix == ".jsonl" and path.stem.isdecimal():
+            canonical = path.with_stem(path.stem.lstrip("0") or "0").as_posix()
+            if canonical in registered_slots and canonical in digests:
+                reason = "duplicate slot"
+        faults.setdefault(path.parent.parent.name, {})[name] = reason
+    return logs, faults
+
+
+def replay_band(store: Store, name: str, expected: str, arm: str) -> tuple[kernel.Run, Floats]:
+    raw = store.read(name, expected)
+    try:
+        directory, path_arm, cell, filename = PurePosixPath(name).parts[-4:]
+        number = int(PurePosixPath(filename).stem)
+        run = kernel.replay(raw)
+        header = json.loads(run.log[0])
+        if (
+            directory != "closed-loop"
+            or path_arm != arm
+            or filename != f"{number}.jsonl"
+            or not 0 <= number < score.SIMULATED_GROUPS
+            or header["cell"] != cell
+            or header["group"] != f"{score.SIMULATION_PREFIX}|{cell}|{number}"
+            or header["open"] is not (arm != "alone")
+        ):
+            raise ReplayFault("guarded game log belongs to a different slot")
+        return run, compare.summaries(run.rounds, GAMES[cell])
+    except ReplayFault:
+        raise
+    except Exception as error:
+        raise ReplayFault("guarded game log could not be replayed or summarized") from error
 
 
 def decision_request(view: kernel.View) -> decisions.Request:
@@ -90,7 +153,7 @@ class Store:
         laws = registered.read_fitted(directory / "fitted.json", manifest)
         amounts = registered.read_amounts(directory / "amounts.json", manifest)
         recalibration = read_recalibration(self.guard)
-        for arm in ("zoon", "alone", "prompted"):
+        for arm in BAND_ARMS:
             if arm in self.payload["simulations"]:
                 continue
             agent = (

@@ -1069,6 +1069,22 @@ def replay_transcript(transcript: Transcript, expected_digest: str) -> _Verified
     raise Unusable(Cause.REPLAY)
 
 
+def recorded_game_rebuilder(
+    transcript: Transcript, expected_digest: str, lines: int
+) -> Callable[[Game, str, str], kernel.Run]:
+    verified = replay_transcript(transcript, expected_digest)
+    if len(verified.transcript.entries) + 1 != lines:
+        raise Unusable(Cause.REPLAY)
+
+    def recorded_game(game: Game, group: str, expected: str) -> kernel.Run:
+        run = rebuild(game, group, verified)
+        if hashlib.sha256(run.bytes).hexdigest() != expected:
+            raise Unusable(Cause.REPLAY)
+        return run
+
+    return recorded_game
+
+
 def fixtures() -> dict[str, str]:
     result: dict[str, str] = {}
     rng = np.random.default_rng(prompted.FIXTURE_SEED)
