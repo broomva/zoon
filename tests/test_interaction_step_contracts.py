@@ -70,6 +70,7 @@ def test_registration_chat_contract_has_only_the_registered_rules() -> None:
         'answered are recorded "not asked".'
     ) in normal
     assert {c.name for c in chat.Cause} == {
+        "NOT_RUN",
         "REPLIES",
         "WITHDRAWN",
         "VERSION",
