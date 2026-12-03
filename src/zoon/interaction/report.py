@@ -49,23 +49,29 @@ def prompted_matches(
     """Check each kernel intent against the exact request sent in its simulated history."""
     header = json.loads(game.log[0])
     rules = GAMES[header["cell"]]
-    history: list[kernel.Observation] = []
+    opened = header["open"]
+    histories: list[list[kernel.Observation]] = [[] for _ in range(rules.size)]
     records = iter(intents(game))
     matches = True
     for points in game.rounds:
-        for seat in range(rules.size):
+        contributions = tuple(enumerate(points))
+        payoffs = kernel.balance(rules, points) if opened else None
+        for seat, history in enumerate(histories):
             intent = next(records)
-            view = kernel.View(rules, seat, tuple(history))
+            view = kernel.View(rules, seat, tuple(history), opened)
             key = decisions.request_key(simulation.decision_request(view))
             entry = entries.get(key)
             if entry is None:
                 matches = False
-                continue
-            used = np.array([entry.response.probabilities[answer] for answer in prompted.ANSWERS])
-            expected = recalibration.apply(used)
-            if not np.allclose(intent["returned"], expected, rtol=0, atol=1e-12):
-                matches = False
-        history.append(kernel.Observation(tuple(enumerate(points)), kernel.balance(rules, points)))
+            else:
+                used = np.array(
+                    [entry.response.probabilities[answer] for answer in prompted.ANSWERS]
+                )
+                expected = recalibration.apply(used)
+                if not np.allclose(intent["returned"], expected, rtol=0, atol=1e-12):
+                    matches = False
+            visible = contributions if opened else ((seat, points[seat]),)
+            history.append(kernel.Observation(visible, payoffs))
     return matches
 
 

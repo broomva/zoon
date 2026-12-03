@@ -937,12 +937,16 @@ def test_guarded_log_must_replay_into_its_own_slot(
 
     for cell, game in GAMES.items():
         for number in range(4):
-            correct = kernel.play(
-                game, [probability] * game.size, table, 13, f"registered|{cell}|{number}"
-            )
             for arm in BANDS:
                 name = f"closed-loop/{arm}/{cell}/{number}.jsonl"
-                output = correct
+                output = kernel.play(
+                    game,
+                    [probability] * game.size,
+                    table,
+                    13,
+                    f"registered|{cell}|{number}",
+                    open_channel=arm != "alone",
+                )
                 if name == damaged:
                     game_cell = {"game": "2-EI", "size": "4-FE"}.get(fault, cell)
                     log_number = 1 if fault == "number" else number
@@ -953,6 +957,7 @@ def test_guarded_log_must_replay_into_its_own_slot(
                         table,
                         23,
                         f"registered|{cell}|{log_number}",
+                        open_channel=arm != "alone",
                     )
                     damaged_rounds = kernel.replay(output.bytes).rounds
                 dest = runner.guard.storage / name

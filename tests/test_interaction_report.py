@@ -34,6 +34,7 @@ from zoon.pilot import clients
 
 @pytest.fixture
 def runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> run.Run:
+    monkeypatch.setattr(simulation, "GAMES", {})
     monkeypatch.setattr(budget, "chat_cap", lambda: budget.Decimal(2544))
     monkeypatch.setattr(report, "null_checks", Mock(return_value={"Synthetic null check": True}))
     root = repository(tmp_path / "repo", tag=False)
@@ -231,12 +232,19 @@ def scored_rows() -> dict[str, Any]:
     }
 
 
-def save_band_result(runner: run.Run, terminal: guard.Outcome | None = None) -> str:
+def save_band_result(
+    runner: run.Run,
+    monkeypatch: pytest.MonkeyPatch,
+    terminal: guard.Outcome | None = None,
+    fault: str = "",
+) -> str:
     gate = runner.guard
     directory = gate.root / "interaction"
     amounts = registered.read_amounts(directory / "amounts.json", directory / "data-manifest.json")
     calibration = prompted.Recalibration(1.5, (0.1, 0.2, -0.3, 0.4))
     game = GAMES["2-FE"]
+    monkeypatch.setattr(score, "SIMULATED_GROUPS", 1)
+    monkeypatch.setattr(simulation, "GAMES", {game.cell: game})
     with gate.lock():
         gate.before("calibrate")
         gate.save(
@@ -249,13 +257,40 @@ def save_band_result(runner: run.Run, terminal: guard.Outcome | None = None) -> 
         session = decisions.Session(
             gate.transcript_directory, runner.client, budget.DECISION_CAP, gate.identity
         )
-        agent = simulation.Prompted(session, calibration)
-        play = kernel.play(game, [agent] * game.size, amounts, 20261120, "registered|2-FE|0")
         payload: dict[str, Any] = {}
         store = simulation.Store(gate, payload, lambda: None)
-        outputs = store.record("prompted", game.cell, (play,))
-        payload["digests"].update(outputs)
-        payload["simulations"]["prompted"] = sorted(outputs)
+        for arm in simulation.BAND_ARMS:
+            if fault == "missing" and arm == "prompted":
+                continue
+            agent = (
+                simulation.Prompted(session, calibration)
+                if arm == "prompted" and fault != "closed prompted"
+                else lambda _: np.full(5, 0.2)
+            )
+            opened = arm != "alone"
+            if (fault, arm) in (("wrong arm", "alone"), ("closed prompted", "prompted")):
+                opened = not opened
+            play = kernel.play(
+                game,
+                [agent] * game.size,
+                amounts,
+                20261120,
+                "registered|2-FE|0",
+                open_channel=opened,
+            )
+            outputs = store.record(arm, game.cell, (play,))
+            name = next(iter(outputs))
+            if arm == "prompted":
+                if fault in ("extra", "duplicate"):
+                    number = "1" if fault == "extra" else "00"
+                    extra = name.removesuffix("0.jsonl") + f"{number}.jsonl"
+                    simulation.write(gate.storage / extra, play.bytes)
+                    outputs[extra] = guard.digest(play.bytes)
+                if fault == "deep nesting":
+                    raw = b"[" * 20000 + b"]" * 20000 + b"\n"
+                    simulation.write(gate.storage / name, raw)
+                    outputs[name] = guard.digest(raw)
+            payload["digests"].update(outputs)
         gate.save("closed-loop", payload, families=("decision", "chat"), status="completed")
         for step, payload in (
             ("recall", {}),
@@ -276,17 +311,23 @@ def save_band_result(runner: run.Run, terminal: guard.Outcome | None = None) -> 
                 status="terminal" if stopped else "completed",
                 reason=stopped.value if stopped else "",
             )
-    return next(iter(outputs))
+    return (
+        (gate.directory / "closed-loop/prompted/2-FE/0.jsonl").relative_to(gate.storage).as_posix()
+    )
 
 
 @pytest.mark.parametrize("fault", ["none", "game log", "prompted transcript"])
 def test_report_checks_game_and_prompted_replay(
     runner: run.Run, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
-    name = save_band_result(runner)
+    name = save_band_result(runner, monkeypatch)
+    replay = kernel.replay
+    prompted_raw = (runner.guard.storage / name).read_bytes()
 
-    def fail(_: bytes) -> kernel.Run:
-        raise ValueError("replay failed")
+    def fail(raw: bytes) -> kernel.Run:
+        if raw == prompted_raw:
+            raise ValueError("replay failed")
+        return replay(raw)
 
     if fault == "game log":
         monkeypatch.setattr(kernel, "replay", fail)
@@ -326,13 +367,39 @@ def assert_comparison_verdicts(text: str, expected: list[str]) -> None:
 def test_terminal_report_keeps_partial_scores_without_comparison_verdicts(
     runner: run.Run, monkeypatch: pytest.MonkeyPatch, terminal: guard.Outcome
 ) -> None:
-    name = save_band_result(runner, terminal)
-    monkeypatch.setattr(kernel, "replay", Mock(side_effect=ValueError("replay failed")))
+    name = save_band_result(runner, monkeypatch, terminal, fault="deep nesting")
     runner.execute("report")
     text = (runner.guard.root / report.RESULT_PATH).read_text()
     assert f"- H2: no verdict\n- H3: no verdict\n- H3 replay: game log {name}\n" in text
     assert f"- Run ended: {terminal.value}\n" in text
     assert_comparison_verdicts(text, ["no verdict"] * 4)
+
+
+@pytest.mark.parametrize(
+    ("fault", "relative_path", "detail"),
+    [
+        ("wrong arm", "alone/2-FE/0.jsonl", ""),
+        ("closed prompted", "prompted/2-FE/0.jsonl", ""),
+        ("missing", "prompted/2-FE/0.jsonl", " (missing slot)"),
+        ("extra", "prompted/2-FE/1.jsonl", " (unexpected slot)"),
+        ("duplicate", "prompted/2-FE/00.jsonl", " (unexpected slot)"),
+        ("deep nesting", "prompted/2-FE/0.jsonl", ""),
+    ],
+)
+def test_report_rejects_invalid_simulation_slots(
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch, fault: str, relative_path: str, detail: str
+) -> None:
+    save_band_result(runner, monkeypatch, fault=fault)
+    if fault == "deep nesting":
+        path = runner.guard.directory / "closed-loop" / relative_path
+        with pytest.raises(RecursionError):
+            kernel.replay(path.read_bytes())
+    outcome = runner.execute("report")["payload"]["outcome"]
+    assert outcome == {
+        "H2": "passed",
+        "H3": "no verdict",
+        "H3 replay": f"game log run/live/closed-loop/{relative_path}{detail}",
+    }
 
 
 def test_report_repeats_both_null_checks_on_verified_numbers(

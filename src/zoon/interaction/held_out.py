@@ -1,6 +1,5 @@
 """Inputs and scoring for the guarded held-out step."""
 
-import json
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import Any, TypedDict
@@ -91,10 +90,6 @@ def prompted_scores(
     return score.Decisions(observed.group, observed.chosen, recalibration.apply(used))
 
 
-class ReplayFault(ValueError):
-    """A guarded band log matched its digest but could not be replayed."""
-
-
 def ensemble(
     names: Sequence[str], rebuild: Callable[[str, str, int], kernel.Run]
 ) -> dict[str, Floats]:
@@ -122,28 +117,16 @@ def _ensemble(
 def band_ensembles(
     store: simulation.Store, payload: dict[str, Any]
 ) -> dict[str, dict[str, Floats]]:
-    def replay_summary(name: str, cell: str, number: int) -> Floats:
-        raw = store.read(name, payload["digests"][name])
-        try:
-            run = kernel.replay(raw)
-        except (ValueError, LookupError, TypeError, ArithmeticError):
-            raise ReplayFault("guarded game log could not be replayed") from None
-        header = json.loads(run.log[0])
-        if (
-            header["cell"] != cell
-            or header["group"] != f"{score.SIMULATION_PREFIX}|{cell}|{number}"
-        ):
-            raise ReplayFault("guarded game log belongs to a different slot")
-        try:
-            return compare.summaries(run.rounds, GAMES[cell])
-        except Exception as error:
-            raise ReplayFault("guarded game log could not be summarized") from error
-
     arms: dict[str, dict[str, Floats]] = {}
-    for arm in ("zoon", "alone", "prompted"):
+    for arm in simulation.BAND_ARMS:
         try:
-            arms[arm] = _ensemble(payload["simulations"][arm], replay_summary)
-        except ReplayFault:
+            arms[arm] = _ensemble(
+                payload["simulations"][arm],
+                lambda name, _cell, _number, arm=arm: simulation.replay_band(
+                    store, name, payload["digests"][name], arm
+                )[1],
+            )
+        except simulation.ReplayFault:
             continue
     return arms
 
