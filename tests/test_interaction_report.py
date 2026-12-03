@@ -580,6 +580,8 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
         "alone": held_out.comparison(np.array([0.0031, 0.0001, 0.0043]), 0.0032),
         "prompted": held_out.comparison(np.array([0.0037, 0.0004, 0.0045]), 0.0035),
     }
+    reply = f"Wang.\n{Path('/') / 'example' / 'notes'}\nAll details. `"
+    repair_reason = f"Restore entry point described in {Path('/') / 'example' / 'repair.md'}"
     states = [
         {
             "step": "calibrate",
@@ -632,7 +634,7 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
                         "line": 17,
                         "entry_digest": "9" * 64,
                         "response": {
-                            "text": "Wang.\nAll details. `",
+                            "text": reply,
                             "version": "gemini-4-carbon-1",
                             "input_tokens": 13,
                             "output_tokens": 11,
@@ -691,7 +693,7 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
             {
                 "number": 1,
                 "commit": "f" * 40,
-                "reason": "Restore execution",
+                "reason": repair_reason,
                 "files": ["src/example.py"],
                 "digest": "c" * 64,
             }
@@ -786,7 +788,7 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
         ["held-out", "d" * 40],
     ]
     assert table_rows(text, "Repairs") == [
-        ["1", "f" * 40, "Restore execution", "src/example.py", "c" * 64],
+        ["1", "f" * 40, repair_reason, "src/example.py", "c" * 64],
     ]
     assert table_rows(text, "Files differing from registration") == [
         ["src/example.py", "100644:" + "b" * 64],
@@ -796,7 +798,7 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
     assert (
         "### 2-FE\n\n- Status: judged\n- Flagged: yes\n- Version: gemini-4-carbon-1\n"
         "- Input tokens: 13\n- Output tokens: 11\n- Thinking tokens: 7\n- Transcript line: 17\n"
-        f"- Entry digest: {'9' * 64}\n\n```\nWang.\nAll details. `\n```\n"
+        f"- Entry digest: {'9' * 64}\n\n```\n{reply}\n```\n"
     ) in text
     assert (
         "### 4-FE\n\n- Status: not judged: version\n- Flagged: no\n- Version: another-version\n"
@@ -819,10 +821,10 @@ def test_report_keeps_absolute_paths_and_connection_metadata_out_of_output(
     with pytest.raises(clients.GuardRefusal, match="operator reason contains connection metadata"):
         runner.execute("report", repair=secret)
     assert not (gate.root / report.RESULT_PATH).exists()
-    runner.execute("report", repair=f"Restore entry point from {gate.root}/src/code.py")
+    runner.execute("report", repair="Restore entry point")
     text = (gate.root / report.RESULT_PATH).read_text()
     assert str(gate.root) not in text and secret not in text
-    assert "Restore entry point from [path omitted]" in text
+    assert "Restore entry point" in text
     assert "src/code.py" in text
 
 

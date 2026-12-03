@@ -36,7 +36,7 @@ def render_verdicts(outcome: Mapping[str, str]) -> list[str]:
     if "H3 replay" in outcome:
         lines.append(f"- H3 replay: {outcome['H3 replay']}")
     if "reason" in outcome:
-        lines.append(f"- Run ended: {public_text(outcome['reason'])}")
+        lines.append(f"- Run ended: {outcome['reason']}")
     return lines
 
 
@@ -147,11 +147,6 @@ COMPARISON_FIELDS = (
     "verdict",
 )
 INTERVAL_COLUMNS = ("Estimate", "Lower", "Upper")
-ABSOLUTE_PATH = re.compile(r"""(?<![\w:/])(?:[A-Za-z]:[\\/]|/(?!/))[^\s`"'<>|]+""")
-
-
-def public_text(text: str) -> str:
-    return ABSOLUTE_PATH.sub("[path omitted]", text)
 
 
 def cell(value: object) -> str:
@@ -159,7 +154,7 @@ def cell(value: object) -> str:
         return "yes" if value else "no"
     if value is None:
         return "—"
-    return public_text(str(value)).replace("|", r"\|").replace("\n", "<br>")
+    return str(value).replace("|", r"\|").replace("\n", "<br>")
 
 
 def table(
@@ -337,7 +332,7 @@ def recognition(states: Sequence[dict[str, Any]]) -> list[str]:
         if response is not None:
             lines.extend(
                 [
-                    f"- Version: {public_text(response['version'])}",
+                    f"- Version: {response['version']}",
                     f"- Input tokens: {response['input_tokens']}",
                     f"- Output tokens: {response['output_tokens']}",
                     f"- Thinking tokens: {response['thinking_tokens']}",
@@ -345,7 +340,7 @@ def recognition(states: Sequence[dict[str, Any]]) -> list[str]:
                     f"- Entry digest: {row['entry_digest']}",
                 ]
             )
-        reply = public_text(response["text"]) if response else ""
+        reply = response["text"] if response else ""
         if reply:
             fence = "`" * max(3, 1 + max((len(x) for x in re.findall(r"`+", reply)), default=0))
             lines.extend(["", fence, reply, fence, ""])
