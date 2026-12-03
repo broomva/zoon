@@ -14,6 +14,7 @@ dependencies = [
 
 [project.scripts]
 zoon-lab = "zoon.lab.__main__:main"
+zoon-audience = "zoon.audience.__main__:main"
 
 [project.optional-dependencies]
 mcp = ["mcp>=2.3,<3"]

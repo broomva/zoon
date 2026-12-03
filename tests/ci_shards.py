@@ -22,6 +22,7 @@ SERVICE_FILES = (
     "tests/test_operator_http.py",
     "tests/test_interaction_service_boundary.py",
     "tests/test_lab.py",
+    "tests/test_audience.py",
 )
 
 

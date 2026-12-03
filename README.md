@@ -13,6 +13,12 @@ state.
 Run `zoon-lab ask free-rider` to see how a group responds when one member contributes
 nothing. The [lab guide](docs/lab.md) covers setup, custom scenarios and offline reports.
 
+Run `zoon-audience run scenario.json` to show two or more versions of an announcement or a
+product to described kinds of people and compare how they react. This part is kept apart
+because it breaks the rule above on purpose: it asks a language model to answer in each
+person's voice. No test in this repository checks it against real people. The
+[audience guide](docs/audience.md) says how to use it and how far to trust it.
+
 ## Status
 
 The lab simulates repeated public goods games with fitted coded persons. The repository also
@@ -27,6 +33,7 @@ holds the design and the pilot that tests its first hypothesis.
 | Prompted requests | Instructions, made-up requests and the proposed spending bound in [docs/interaction/prompted.md](docs/interaction/prompted.md) |
 | Interaction pre-registration | DRAFT rules for H2 and H3 in [interaction/registration.md](interaction/registration.md); chat requests, transcripts and replay, scoring and intervals, the fitted files, power and coverage under the registered rules, the second seal, run guards and step state, calibration, closed-loop, recall, held-out and report are implemented and tested. See the [operator notes](docs/interaction/running.md). Required checks and Vertex price confirmation precede the tag. |
 | Kernel and social simulation | Exploratory public goods simulations in the lab |
+| Audience panel | Exploratory and unvalidated: written reactions from a language model, rated on a five-point scale, in [docs/audience.md](docs/audience.md) |
 | Licence | [Apache-2.0](LICENSE) |
 
 ## The test this project has to pass first
@@ -41,7 +48,8 @@ architecture.
 ## What zoon is not
 
 It is not a forecast of any real population, not a model of any real person, and not a
-replacement for human participants. Zoons carry no demographic labels. The full list is in the
+replacement for human participants. Zoons carry no demographic labels; the audience panel
+describes kinds of people in words and is not built from zoons. The full list is in the
 design.
 
 ## Name
