@@ -35,10 +35,11 @@ class Run:
         client: clients.Client | None = None,
         cap: Decimal | None = None,
         chat_client: chat.Client | None = None,
+        run_chat: bool = True,
         simulation_groups: int = score.SIMULATED_GROUPS,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
-        self.guard = Guard(root, stub=stub, storage=storage)
+        self.guard = Guard(root, stub=stub, storage=storage, run_chat=run_chat)
         self.guard.register_transcripts("decision")
         self.client = client or (clients.StubClient("decision") if stub else decisions.LiveClient())
         self.cap = cap
@@ -80,6 +81,8 @@ class Run:
     def execute(
         self, step: str = "calibrate", *, repair: str | None = None, end_chat: str | None = None
     ) -> dict[str, Any]:
+        if end_chat is not None and not self.guard.run_chat:
+            raise clients.GuardRefusal("--end-chat is unavailable because the chat arm is not run")
         if step == "held-out" and self.guard.mode == "stub":
             raise clients.GuardRefusal("held-out is unavailable in stub mode")
         if step in ("closed-loop", "recall", "held-out"):
@@ -249,7 +252,12 @@ def main(arguments: Sequence[str] | None = None) -> int:
     parser.add_argument("--repair", help="reason for the committed repair snapshot")
     try:
         args = parser.parse_args(arguments)
+        run_chat = chat.RUN
         if args.end_chat is not None:
+            if not run_chat:
+                raise clients.GuardRefusal(
+                    "--end-chat is unavailable because the chat arm is not run"
+                )
             if args.step not in ("closed-loop", "recall"):
                 raise clients.GuardRefusal("--end-chat requires closed-loop or recall")
             if not args.end_chat.strip():
@@ -257,7 +265,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         if args.step == "held-out" and args.stub:
             raise clients.GuardRefusal("held-out is unavailable in stub mode")
         storage = os.environ.get("ZOON_INTERACTION_DATA")
-        runner = Run(stub=args.stub, storage=Path(storage) if storage else None)
+        runner = Run(stub=args.stub, storage=Path(storage) if storage else None, run_chat=run_chat)
         state = runner.execute(
             args.step,
             repair=args.repair,

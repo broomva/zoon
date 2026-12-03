@@ -66,6 +66,7 @@ def test_returned_reply_uses_flag_up(
 
     monkeypatch.setattr(run, "Run", local)
     capsys.readouterr()
+    monkeypatch.setattr(chat, "RUN", True)
     assert run.main([step, "--stub", "--end-chat", "Unavailable"]) == (
         0 if kind == "version" else 1
     )
