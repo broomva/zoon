@@ -8,10 +8,15 @@ memory, learning and decision timing are ordinary code built from published equa
 Language models only answer narrow questions about what a situation means, and they hold no
 state.
 
+## Use it
+
+Run `zoon-lab ask free-rider` to see how a group responds when one member contributes
+nothing. The [lab guide](docs/lab.md) covers setup, custom scenarios and offline reports.
+
 ## Status
 
-The simulator is not built yet. This repository holds the design, and a pilot that tests the
-design's first hypothesis: its notes, its pre-registration, its analysis code and its result.
+The lab simulates repeated public goods games with fitted coded persons. The repository also
+holds the design and the pilot that tests its first hypothesis.
 
 | What | State |
 |---|---|
@@ -21,7 +26,7 @@ design's first hypothesis: its notes, its pre-registration, its analysis code an
 | Candidate persons | Compared on training groups, with the selected coded arms, closed-loop scores and power in [docs/interaction/candidates.md](docs/interaction/candidates.md) |
 | Prompted requests | Instructions, made-up requests and the proposed spending bound in [docs/interaction/prompted.md](docs/interaction/prompted.md) |
 | Interaction pre-registration | DRAFT rules for H2 and H3 in [interaction/registration.md](interaction/registration.md); chat requests, transcripts and replay, scoring and intervals, the fitted files, power and coverage under the registered rules, the second seal, run guards and step state, calibration, closed-loop, recall, held-out and report are implemented and tested. See the [operator notes](docs/interaction/running.md). Required checks and Vertex price confirmation precede the tag. |
-| Kernel and social simulation | Not started |
+| Kernel and social simulation | Exploratory public goods simulations in the lab |
 | Licence | [Apache-2.0](LICENSE) |
 
 ## The test this project has to pass first

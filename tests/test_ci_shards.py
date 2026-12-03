@@ -30,9 +30,8 @@ def test_ci_runs_matrix_and_checks_once() -> None:
     for command in ("ruff check", "ruff format --check", "pyright"):
         assert workflow.count("uv run " + command) == 1
     assert workflow.count("uv run python -m tests.ci_shards --check") == 1
-    assert (
-        workflow.count("uv run --extra groups python -m tests.ci_shards ${{ matrix.shard }}") == 1
-    )
+    shard_command = "uv run --extra groups --extra mcp python -m tests.ci_shards"
+    assert workflow.count(shard_command + " ${{ matrix.shard }}") == 1
 
 
 @pytest.mark.parametrize("shard", ["steps", "service", "remaining"])
