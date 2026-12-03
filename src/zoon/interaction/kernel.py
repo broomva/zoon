@@ -130,7 +130,7 @@ def uniform(seed: int, cell: str, group: str, round_: int, seat: int, purpose: s
     return integer / 2**53
 
 
-def distribution(values: Floats) -> Floats:
+def distribution(values: Floats, *, floor: bool = True) -> Floats:
     if (
         values.shape != (5,)
         or not np.isfinite(values).all()
@@ -139,7 +139,7 @@ def distribution(values: Floats) -> Floats:
         or not np.isfinite(values.sum())
     ):
         raise ValueError("an agent must return five finite non-negative probabilities")
-    p = np.maximum(values, person.FLOOR)
+    p = np.maximum(values, person.FLOOR) if floor else values
     return p / p.sum()
 
 
@@ -176,6 +176,7 @@ def play(
     group: str,
     *,
     open_channel: bool = True,
+    floor_probabilities: bool = True,
 ) -> Run:
     if len(agents) != game.size:
         raise ValueError("one agent is needed per seat")
@@ -191,6 +192,7 @@ def play(
                 "seed": seed,
                 "group": group,
                 "open": open_channel,
+                **({} if floor_probabilities else {"floor_probabilities": False}),
                 "amounts": [[e, b, values] for (e, b), values in sorted(amounts.rows.items())],
             }
         )
@@ -202,7 +204,7 @@ def play(
             np.array(agent(View(game, s, histories[s], open_channel)), dtype=np.float64, copy=True)
             for s, agent in enumerate(agents)
         ]
-        laws = [distribution(p) for p in returned]
+        laws = [distribution(p, floor=floor_probabilities) for p in returned]
         chosen: list[int] = []
         for s, law in enumerate(laws):
             u = uniform(seed, game.cell, group, r, s, "band")
@@ -289,6 +291,7 @@ def replay(log: bytes) -> Run:
         header["seed"],
         header["group"],
         open_channel=header["open"],
+        floor_probabilities=header.get("floor_probabilities", True),
     )
     if result.bytes != log:
         raise ValueError("log does not replay")
