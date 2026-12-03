@@ -58,16 +58,23 @@ def react_example() -> dict[str, Any]:
     return {"scenario": audience.EXAMPLE.to_dict(), "scales": sorted(audience.SCALES)}
 
 
-def react(scenario: dict[str, Any], model: str = "haiku") -> dict[str, Any]:
+def react(scenario: dict[str, Any], model: str = "haiku", rater: str = "") -> dict[str, Any]:
     """Show variants of an announcement or product to simulated people and compare reactions.
 
     The scenario object holds: name; variants (label to text, one to six); audience (a list
     of name, who, share and ages); scale (purchase, try, support or share, or five labels
     with a question); and optionally question, setting, people, seed and traits. This asks
     a language model through the local claude command and takes about a minute. The reply
-    is a model's guess at reactions, not a measurement of real people.
+    is a model's guess at reactions, not a measurement of real people. Set rater to
+    gemini-decision-1 to have that model rate the answers instead of the one that wrote
+    them; the server then needs GEMINI_API_KEY in its environment.
     """
-    study = audience.run(audience.Scenario.from_dict(scenario), audience.ClaudeCLI(model))
+    scorer = audience.GeminiDecisions(rater) if rater else None
+    if scorer:
+        scorer.key()
+    study = audience.run(
+        audience.Scenario.from_dict(scenario), audience.ClaudeCLI(model), rater=scorer
+    )
     summary = study.summary()
     return {"result": summary, "text": audience.text(summary)}
 

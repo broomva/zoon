@@ -10,7 +10,11 @@ from pathlib import Path
 from zoon import audience
 
 
-def main(arguments: Sequence[str] | None = None, model: audience.Model | None = None) -> None:
+def main(
+    arguments: Sequence[str] | None = None,
+    model: audience.Model | None = None,
+    rater: audience.Scorer | None = None,
+) -> None:
     parser = argparse.ArgumentParser(
         prog="zoon-audience",
         description="Show variants of a text to simulated people and compare their reactions.",
@@ -22,6 +26,11 @@ def main(arguments: Sequence[str] | None = None, model: audience.Model | None = 
     run.add_argument("scenario", type=Path, help="scenario JSON file")
     run.add_argument("--out", type=Path, help="directory for answers, result and report")
     run.add_argument("--model", default="haiku", help="model name for the claude command")
+    run.add_argument(
+        "--rater",
+        help="rate the answers with a Gemini decision model, such as gemini-decision-1, "
+        f"instead of the model that wrote them (needs {audience.KEY_VARIABLE})",
+    )
     run.add_argument("--people", type=int, help="override the number of people")
     run.add_argument("--workers", type=int, default=6, help="questions sent at the same time")
     run.add_argument("--no-themes", action="store_true", help="skip the summary of reasons")
@@ -46,10 +55,14 @@ def main(arguments: Sequence[str] | None = None, model: audience.Model | None = 
             print(file=sys.stderr)
 
     try:
+        if rater is None and options.rater:
+            audience.GeminiDecisions.key()
+            rater = audience.GeminiDecisions(options.rater)
         study = audience.run(
             scenario,
             model or audience.ClaudeCLI(options.model),
             store=audience.Store(out / "answers.jsonl"),
+            rater=rater,
             workers=options.workers,
             themes=not options.no_themes,
             progress=progress,

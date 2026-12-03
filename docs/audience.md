@@ -19,7 +19,9 @@ before using a result.
    and answers the question in two or three sentences. No request sees another answer.
 3. **Rates the answers.** A second set of requests reads the answers, ten at a time, mixed
    across versions and without being told which version an answer followed, and gives each
-   answer a probability for every point of a five-point scale.
+   answer a probability for every point of a five-point scale. With `--rater` a decision
+   model does this step instead, one answer in each request (see
+   [Rating with a decision model](#rating-with-a-decision-model)).
 4. **Summarises.** For each version: the mean rating with an interval, the share of ratings
    at each point, the mean by kind of person, the difference from the first version, the
    reasons people gave, and the highest, middle and lowest answers.
@@ -38,9 +40,30 @@ The run writes three files to a directory named after the scenario file, or to `
 `report.html`, `result.json` with every person, answer and rating, and `answers.jsonl`.
 Running the same scenario again reads `answers.jsonl` and asks nothing twice.
 
-Options: `--people N`, `--model NAME`, `--workers N`, `--no-themes`, `--json`.
+Options: `--people N`, `--model NAME`, `--rater NAME`, `--workers N`, `--no-themes`, `--json`.
 
 The local tool server of the [lab](lab.md) also offers `react` and `react_example`.
+
+## Rating with a decision model
+
+```sh
+export GEMINI_API_KEY=...   # a key for Google's Gemini API
+uv run zoon-audience run scenario.json --rater gemini-decision-1
+```
+
+Gemini Decision 1 is a model that writes no text: it reads an input and returns a
+probability for each level of an ordered scale. With `--rater` it rates the answers instead
+of the model that wrote them. Each request holds the question people were asked, one
+answer and the five scale labels, and nothing about the version or the person. The written
+reactions still come from the `claude` command, because a decision model cannot write them.
+
+The answers and the question are sent to Google's Gemini API, which bills its use to the
+key's project. The text of the versions is not sent. In `react` on the tool server, set
+`rater` to `gemini-decision-1`; the server then needs the key in its environment.
+
+On the two scenarios rated both ways so far, the two raters put the versions in the same
+order and the decision model spread its ratings wider. Neither rater has been compared with
+real people.
 
 ## The scenario file
 
@@ -90,7 +113,8 @@ The local tool server of the [lab](lab.md) also offers `react` and `react_exampl
 - **This is not that paper's method exactly.** The paper's best method rates answers by
   the similarity of text embeddings to anchor sentences. This panel uses the paper's
   second method, a model that reads the answer and rates it, changed to return a
-  probability for each scale point. That change is untested against people.
+  probability for each scale point. That change is untested against people, with either
+  rater.
 - **The interval is not an error bar on the truth.** It shows how much the result would
   move with a different draw of simulated people. It says nothing about how far the model
   is from real people.

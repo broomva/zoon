@@ -5,7 +5,7 @@ from typing import Any
 
 LIMITS = (
     "These are a language model's written reactions in the voice of described people, "
-    "rated by the same model without knowing which variant each answer followed. They are "
+    "rated by a model that is not told which variant each answer followed. They are "
     "not measurements of real people. Published evidence for write-then-rate methods covers "
     "stated purchase intent for consumer products: it reproduced the order of products "
     "better than their levels, and some differences between groups not at all. The "

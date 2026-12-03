@@ -8,13 +8,14 @@ from typing import Any, cast
 import numpy as np
 import numpy.typing as npt
 
-from zoon.audience.model import Model, Request, Store, ask_all
+from zoon.audience.model import Model, Request, Scorer, Store, ask_all
 from zoon.audience.scenario import Person, Scenario
 
 Floats = npt.NDArray[np.float64]
 POINTS = np.arange(1.0, 6.0)
 BATCH = 10
 THEME_KEYS = ("for", "against", "notable")
+RATING_QUESTION = "Which point of the scale would the person who wrote this answer choose?"
 
 
 def person_system(person: Person) -> str:
@@ -42,6 +43,28 @@ def rater_system(scenario: Scenario) -> str:
         "answer says. Reply with JSON only: a list holding one list of five numbers per "
         "answer, in the order of the answers."
     )
+
+
+def rating_input(scenario: Scenario, answer: str) -> str:
+    """What a scorer reads: the question people were asked and one answer, nothing else."""
+    return (
+        f"People were shown something and asked: '{scenario.asked}'\nOne person answered:\n{answer}"
+    )
+
+
+@dataclass(frozen=True)
+class _Scored:
+    """A scorer taking requests like a model: the prompt is the text to rate."""
+
+    scorer: Scorer
+    levels: tuple[str, ...]
+
+    @property
+    def name(self) -> str:
+        return self.scorer.name
+
+    def __call__(self, system: str, prompt: str) -> str:
+        return json.dumps([self.scorer.score(prompt, RATING_QUESTION, self.levels)])
 
 
 def themes_system(scenario: Scenario) -> str:
@@ -196,9 +219,12 @@ def run(
     *,
     store: Store | None = None,
     workers: int = 6,
+    rater: Scorer | None = None,
     themes: bool = True,
     progress: Callable[[str, int, int], None] | None = None,
 ) -> Study:
+    """`rater` rates each answer on its own; without one, `model` rates them ten at a time."""
+
     def step(name: str) -> Callable[[int, int], None] | None:
         if progress is None:
             return None
@@ -224,21 +250,22 @@ def run(
         progress=step("reactions"),
     )
 
-    # The rater sees answers from all variants mixed together and is not told which is which.
+    # Whoever rates sees the answers in a mixed order and is not told which variant each followed.
     order = [int(k) for k in np.random.default_rng(scenario.seed).permutation(len(cells))]
-    batches = [order[start : start + BATCH] for start in range(0, len(order), BATCH)]
-    system = rater_system(scenario)
-    requests = [
-        Request(
-            f"rate {number}",
-            system,
-            "\n".join(f"{n}. {written[k]}" for n, k in enumerate(batch, 1)),
-        )
-        for number, batch in enumerate(batches)
-    ]
+    size = BATCH if rater is None else 1
+    batches = [order[start : start + size] for start in range(0, len(order), size)]
+    if rater is None:
+        judge: Model = model
+        system = rater_system(scenario)
+        prompts = ["\n".join(f"{n}. {written[k]}" for n, k in enumerate(b, 1)) for b in batches]
+    else:
+        judge = _Scored(rater, tuple(scenario.labels))
+        system = "\n".join([RATING_QUESTION, *scenario.labels])  # keys the stored ratings
+        prompts = [rating_input(scenario, written[k]) for (k,) in batches]
+    requests = [Request(f"rate {n}", system, prompt) for n, prompt in enumerate(prompts)]
     sizes = {request.tag: len(batch) for request, batch in zip(requests, batches, strict=True)}
     replies = ask_all(
-        model,
+        judge,
         requests,
         store=store,
         workers=workers,
@@ -273,4 +300,5 @@ def run(
             progress=step("themes"),
         )
         found = {label: parse_themes(text) for label, text in zip(labels, texts, strict=True)}
-    return Study(scenario, people, answers, ratings, found, model.name)
+    name = model.name if rater is None else f"{model.name}, rated by {rater.name}"
+    return Study(scenario, people, answers, ratings, found, name)
