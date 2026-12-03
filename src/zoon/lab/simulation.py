@@ -38,7 +38,7 @@ def _materials() -> tuple[dict[str, person.Person], kernel.Amounts]:
 def _fixed(band: int) -> kernel.Agent:
     probabilities: Floats = np.eye(5)[band]
 
-    def agent(_view: kernel.View) -> Floats:
+    def agent(view: kernel.View) -> Floats:
         return probabilities
 
     return agent
@@ -129,7 +129,7 @@ def _stats(
     ), metrics
 
 
-def _run(scenario: Scenario, seats: tuple[int, ...]) -> tuple[Result, Floats]:
+def run_samples(scenario: Scenario, seats: tuple[int, ...]) -> tuple[Result, Floats]:
     game = scenario.rules()
     laws, amounts = _materials()
     kinds = scenario.seats or ("zoon",) * game.size
@@ -150,17 +150,23 @@ def _run(scenario: Scenario, seats: tuple[int, ...]) -> tuple[Result, Floats]:
 
 def simulate(scenario: Scenario) -> Result:
     """Return the observed simulation summaries and 20-round paths."""
-    return _run(scenario, tuple(range(scenario.rules().size)))[0]
+    return run_samples(scenario, tuple(range(scenario.rules().size)))[0]
 
 
 def check(game: str, groups: int = 500, seed: int = Scenario.seed) -> tuple[Result, Result]:
     """Describe the local training groups alongside a simulation of the same preset."""
     if game not in GAMES:
         raise ValueError(f"Unknown game {game!r}. Check needs a preset.")
-    if not data.TRAINING.is_file():
+    source = Path("data/groups/training.json")
+    if not source.is_file():
+        source = data.TRAINING
+    if not source.is_file():
         raise ValueError("No local data/groups/training.json. Check needs the training groups.")
     rules = GAMES[game]
-    observed = [group.rounds for group in data.load() if group.cell == game]
+    manifest = MATERIALS / "data-manifest.json" if MATERIALS.is_dir() else data.MANIFEST
+    observed = [
+        group.rounds for group in data.load(source, manifest=manifest) if group.cell == game
+    ]
     if not observed:
         raise ValueError(f"No training groups for {game}.")
     training = Scenario(game, groups=len(observed), seed=seed, name="Training groups")
