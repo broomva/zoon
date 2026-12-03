@@ -596,13 +596,13 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
             "payload": {
                 "calls": 29,
                 "input_tokens": 1312,
-                "output_tokens": 29,
+                "output_tokens": 31,
                 "spending": "0.000055104",
                 "transcript": {"digest": "1" * 64},
                 "answers": {"digest": "2" * 64},
                 "fit_requests": "3" * 64,
                 "disguise_answers": {"digest": "4" * 64},
-                "recalibration": [0.1, -0.2, 0.3, -0.4, 0.5],
+                "recalibration": [0.61, -0.62, 0.63, -0.64, 0.65],
                 "disguise": {"mean_log_probability_change": -0.12, "mean_total_variation": 0.17},
             },
         },
@@ -623,12 +623,12 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
             "transcripts": {"chat": {"digest": "7" * 64}},
             "payload": {
                 "chat": {
-                    "calls": 17,
+                    "calls": 32,
                     "input_tokens": 21,
                     "output_tokens": 47,
                     "thinking_tokens": 19,
                     "spending": "0.00124",
-                    "transcript": {"digest": "8" * 64, "lines": 18},
+                    "transcript": {"digest": "8" * 64, "lines": 39},
                 },
                 "stopped_by": "VERSION",
                 "recall": [
@@ -650,7 +650,7 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
                         "game": "4-FE",
                         "status": "not judged: version",
                         "flagged": False,
-                        "line": 18,
+                        "line": 16,
                         "entry_digest": "a" * 64,
                         "response": {
                             "text": "",
@@ -678,14 +678,14 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
                 "coverage": {"zoon": {"movement": 0.81}, "alone": {"type gap": 0.72}},
                 "game_left_out": {
                     "2-FE": {
-                        "zoon": -0.1,
-                        "alone": -0.5,
-                        "difference": 0.4,
-                        "committed_difference": -0.3,
+                        "zoon": -0.71,
+                        "alone": -0.73,
+                        "difference": 0.74,
+                        "committed_difference": -0.75,
                     },
                 },
                 "against_chance": {
-                    "real": [0.1, 0.2, 0.3, 0.4],
+                    "real": [0.91, 0.92, 0.93, 0.94],
                     "chance": [[0.11, 0.12, 0.13, 0.14], [0.21, 0.22, 0.23, 0.24]],
                 },
             },
@@ -745,9 +745,9 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
         ["alone", "type gap", "0.72"],
         ["zoon", "movement", "0.81"],
     ]
-    assert table_rows(text, "Game left out") == [["2-FE", "-0.1", "-0.5", "0.4", "-0.3"]]
+    assert table_rows(text, "Game left out") == [["2-FE", "-0.71", "-0.73", "0.74", "-0.75"]]
     assert table_rows(text, "When closeness arises") == [
-        ["Observed", "0.1", "0.2", "0.3", "0.4"],
+        ["Observed", "0.91", "0.92", "0.93", "0.94"],
         ["1", "0.11", "0.12", "0.13", "0.14"],
         ["2", "0.21", "0.22", "0.23", "0.24"],
     ]
@@ -758,19 +758,19 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
         ["zoon", "20"],
     ]
     assert table_rows(text, "Recalibration") == [
-        ["Beta", "0.1"],
-        ["Shift 1", "-0.2"],
-        ["Shift 2", "0.3"],
-        ["Shift 3", "-0.4"],
-        ["Shift 4", "0.5"],
+        ["Beta", "0.61"],
+        ["Shift 1", "-0.62"],
+        ["Shift 2", "0.63"],
+        ["Shift 3", "-0.64"],
+        ["Shift 4", "0.65"],
     ]
     assert table_rows(text, "Disguise") == [
         ["mean_log_probability_change", "-0.12"],
         ["mean_total_variation", "0.17"],
     ]
     assert table_rows(text, "Recorded model usage") == [
-        ["calibrate", "jev-1.14.0", "29", "1312", "29", "—", "0.000055104"],
-        ["recall", "gemini-4-carbon", "17", "21", "47", "19", "0.00124"],
+        ["calibrate", "jev-1.14.0", "29", "1312", "31", "—", "0.000055104"],
+        ["recall", "gemini-4-carbon", "32", "21", "47", "19", "0.00124"],
     ]
     assert table_rows(text, "Transcript digests") == [
         ["calibrate", "decision checkpoint", "0" * 64, "—"],
@@ -779,7 +779,7 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
         ["calibrate", "decision disguise_answers", "4" * 64, "—"],
         ["calibrate", "decision fit requests", "3" * 64, "—"],
         ["recall", "chat checkpoint", "7" * 64, "—"],
-        ["recall", "chat transcript", "8" * 64, "18"],
+        ["recall", "chat transcript", "8" * 64, "39"],
     ]
     assert table_rows(text, "Game log digests") == [
         ["closed-loop", "bands/2-FE/0.jsonl", "5" * 64],
@@ -807,7 +807,7 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
     ) in text
     assert (
         "### 4-FE\n\n- Status: not judged: version\n- Flagged: no\n- Version: another-version\n"
-        "- Input tokens: 8\n- Output tokens: 36\n- Thinking tokens: 12\n- Transcript line: 18\n"
+        "- Input tokens: 8\n- Output tokens: 36\n- Thinking tokens: 12\n- Transcript line: 16\n"
         f"- Entry digest: {'a' * 64}\n\nno reply\n"
     ) in text
     for game in set(GAMES) - {"2-FE", "4-FE"}:
