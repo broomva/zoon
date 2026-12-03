@@ -1138,3 +1138,77 @@ def test_held_out_distinguishes_chat_storage_fault_from_replay_mismatch(
         assert payload["chat_comparison"] is None
         assert payload["chat"]["cause"] == "REPLAY"
         assert payload["chat_endings"] == [{"step": "held-out", "cause": "REPLAY"}]
+
+
+@pytest.mark.parametrize(
+    "slot",
+    [
+        "unknown/2-FE/101.jsonl",
+        "zoon/2-AI/nested/102.jsonl",
+        "103.jsonl",
+        "zoon/prompted/4-MI/104.jsonl",
+    ],
+)
+def test_unattributed_log_fault_invalidates_every_band_arm(
+    slot: str,
+    full_ensemble: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reduced_intervals: None,
+    stub_chance: None,
+) -> None:
+    root = shutil.copytree(full_ensemble, tmp_path / "repo")
+    monkeypatch.setitem(sys.modules, "matio", synthetic_groups.FakeMatio)
+    runner = run.Run(root, client=clients.StubClient("decision"))
+    gate = runner.guard
+    bad = gate.directory / "closed-loop" / slot
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    raw = f"unregistered entry at {slot}\n".encode()
+    bad.write_bytes(raw)
+    bad_name = bad.relative_to(gate.storage).as_posix()
+    state = gate.state
+
+    def include_unexpected_slot(step: str) -> dict[str, Any] | None:
+        saved = state(step)
+        if step == "closed-loop":
+            assert saved is not None
+            payload = saved["payload"]
+            saved["payload"] = {
+                **payload,
+                "digests": {**payload["digests"], bad_name: guard.digest(raw)},
+            }
+        return saved
+
+    monkeypatch.setattr(gate, "state", include_unexpected_slot)
+    expected: dict[str, held_out.Comparison] = {}
+
+    def coded(_gate: guard.Guard, groups: Sequence[data.Group]) -> dict[str, score.Decisions]:
+        assert len(groups) == 143
+        assert {g.cell for g in groups} == set(GAMES)
+        table = small_decisions(groups)
+        for arm in ("alone", "prompted"):
+            expected[arm] = held_out.comparison(
+                held_out.h2_difference(groups, table["zoon"], table[arm]), score.H2_THRESHOLD
+            )
+        return {a: table[a] for a in ("zoon", "alone")}
+
+    def open_loop(
+        _steps: steps.Steps, groups: Sequence[data.Group], _decisions: score.Decisions
+    ) -> score.Decisions:
+        return small_decisions(groups)["prompted"]
+
+    monkeypatch.setattr(held_out, "coded_scores", coded)
+    monkeypatch.setattr(steps.Steps, "open_loop", open_loop)
+    monkeypatch.setattr(held_out, "game_left_out", Mock(return_value={}))
+
+    result = runner.execute("held-out")
+    assert result["status"] == "completed"
+    payload = result["payload"]
+    assert payload["h2"] == expected
+    assert expected["alone"]["estimate"] != expected["prompted"]["estimate"]
+    assert payload["outcome"]["H2"] == score.hypothesis_verdict(
+        expected["alone"]["verdict"], expected["prompted"]["verdict"]
+    )
+    assert payload["outcome"]["H3"] == "no verdict"
+    assert payload["h3"] == {}
+    assert payload["coverage"] == {}

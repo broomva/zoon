@@ -119,6 +119,8 @@ def band_ensembles(
 ) -> dict[str, dict[str, Floats]]:
     arms: dict[str, dict[str, Floats]] = {}
     logs, faults = simulation.band_inventory(store.guard, payload, complete=True)
+    if faults[None]:
+        return arms
     for arm, digests in logs.items():
         if faults[arm]:
             continue
