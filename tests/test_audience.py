@@ -1,5 +1,9 @@
+import io
 import json
 import subprocess
+import urllib.error
+import urllib.request
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from html import escape
 from pathlib import Path
@@ -37,6 +41,24 @@ class Fake:
         if system.startswith("You read"):
             return '{"for": ["it is free"], "against": ["it costs money"], "notable": []}'
         return "I am glad to have it." if "free" in prompt else "It is not for me."
+
+
+@dataclass
+class FakeScorer:
+    """Rates one answer at a time by the words used."""
+
+    name: str = "scorer"
+    calls: list[tuple[str, str, tuple[str, ...]]] = field(
+        default_factory=list[tuple[str, str, tuple[str, ...]]]
+    )
+    bad: int = 0
+
+    def score(self, text: str, question: str, levels: Sequence[str]) -> list[float]:
+        self.calls.append((text, question, tuple(levels)))
+        if self.bad:
+            self.bad -= 1
+            return [0.5, 0.2, 0.0, 0.0, 0.0]
+        return LIKED if "glad" in text else DISLIKED
 
 
 SCENARIO = audience.Scenario(
@@ -277,3 +299,134 @@ def test_tool_functions(monkeypatch: pytest.MonkeyPatch) -> None:
     answer = tools.react(SCENARIO.to_dict(), model="tiny")
     assert answer["result"]["model"] == "tiny" and answer["text"].endswith(audience.LIMITS)
     json.dumps(answer, allow_nan=False)
+
+
+def test_a_scorer_rates_each_answer_alone_and_blind(tmp_path: Path) -> None:
+    fake, scorer = Fake(), FakeScorer()
+    path = tmp_path / "answers.jsonl"
+    study = audience.run(SCENARIO, fake, rater=scorer, themes=False, store=audience.Store(path))
+    assert len(fake.calls) == 40 and all(s.startswith("You are taking part") for s, _ in fake.calls)
+    assert len(scorer.calls) == 40 and study.model == "fake, rated by scorer"
+    for text, question, levels in scorer.calls:
+        assert "How likely are you to buy this?" in text and text.count("One person answered") == 1
+        assert ("glad" in text) != ("not for me" in text), "one answer in each request"
+        assert "Paid" not in text + question and "ten dollars" not in text + question
+        assert levels == SCENARIO.labels and question == "".join(question.splitlines())
+    assert {"glad" in text for text, _, _ in scorer.calls[:6]} == {True, False}, "mixed order"
+    summary = study.summary(resamples=10)
+    assert summary["variants"]["Paid"]["mean"] == pytest.approx(1.7)
+    assert summary["variants"]["Free"]["mean"] == pytest.approx(4.5)
+    assert summary["model"] == "fake, rated by scorer"
+
+    silent_model, silent_scorer = Fake(), FakeScorer()
+    again = audience.run(
+        SCENARIO, silent_model, rater=silent_scorer, themes=False, store=audience.Store(path)
+    )
+    assert silent_model.calls == [] and silent_scorer.calls == []
+    assert np.array_equal(again.ratings, study.ratings)
+    batch = Fake()
+    audience.run(SCENARIO, batch, themes=False, store=audience.Store(path))
+    assert len(batch.calls) == 4, "the model rates again; a scorer's stored ratings are not its own"
+    relabelled = replace(
+        SCENARIO, scale=("no", "unlikely", "maybe", "likely", "yes"), question=SCENARIO.asked
+    )
+    other = FakeScorer()
+    audience.run(relabelled, Fake(), rater=other, themes=False, store=audience.Store(path))
+    assert len(other.calls) == 40, "other scale labels are rated afresh"
+
+
+def test_unusable_scores_are_asked_again_and_then_give_up() -> None:
+    scorer = FakeScorer(bad=2)
+    study = audience.run(SCENARIO, Fake(), rater=scorer, themes=False, workers=1)
+    assert len(scorer.calls) == 42 and np.allclose(study.ratings.sum(axis=2), 1)
+    with pytest.raises(RuntimeError, match="No usable answer for rate 0"):
+        audience.run(SCENARIO, Fake(), rater=FakeScorer(bad=50), themes=False, workers=1)
+
+
+def test_the_decisions_request_and_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[urllib.request.Request] = []
+    slept: list[float] = []
+    reply: dict[str, Any] = {
+        "answers": {
+            "rating": {
+                "type": "score",
+                "score": 1.2,
+                "probabilities": {"2": 0.2, "0": 0.1, "1": 0.7, "4": 0.0, "3": 0.0},
+            }
+        }
+    }
+
+    def opened(request: urllib.request.Request, timeout: float) -> io.BytesIO:
+        seen.append(request)
+        assert timeout == 60.0
+        return io.BytesIO(json.dumps(reply).encode())
+
+    def refused(request: urllib.request.Request, timeout: float) -> io.BytesIO:
+        raise urllib.error.HTTPError(request.full_url, status, "no", {}, io.BytesIO(b"slow down"))  # type: ignore[arg-type]
+
+    def unreachable(request: urllib.request.Request, timeout: float) -> io.BytesIO:
+        raise urllib.error.URLError("no route")
+
+    monkeypatch.setattr(transport.urllib.request, "urlopen", opened)
+    monkeypatch.setattr(transport.time, "sleep", slept.append)
+    monkeypatch.delenv(transport.KEY_VARIABLE, raising=False)
+    decisions = audience.GeminiDecisions()
+    with pytest.raises(RuntimeError, match="Set GEMINI_API_KEY"):
+        decisions.score("text", "which?", ["a", "b", "c", "d", "e"])
+    assert seen == []
+
+    monkeypatch.setenv(transport.KEY_VARIABLE, " not-a-real-key ")
+    assert decisions.score("An answer.", "Which?", ["a", "b", "c", "d", "e"]) == [
+        0.1,
+        0.7,
+        0.2,
+        0.0,
+        0.0,
+    ]
+    (request,) = seen
+    assert request.full_url == "https://generativelanguage.googleapis.com/v1beta/decisions"
+    assert (
+        request.get_method() == "POST" and request.get_header("X-goog-api-key") == "not-a-real-key"
+    )
+    assert json.loads(request.data or b"") == {  # type: ignore[arg-type]
+        "model": "gemini-decision-1",
+        "input": "An answer.",
+        "questions": {
+            "rating": {
+                "type": "score",
+                "instructions": "Which?",
+                "criteria": ["a", "b", "c", "d", "e"],
+            }
+        },
+    }
+
+    del reply["answers"]["rating"]["probabilities"]["3"]
+    with pytest.raises(RuntimeError, match="lacks a probability"):
+        decisions.score("t", "q", ["a", "b", "c", "d", "e"])
+
+    monkeypatch.setattr(transport.urllib.request, "urlopen", refused)
+    for status, pauses in ((429, [2.0]), (503, [2.0, 2.0]), (400, [2.0, 2.0])):
+        with pytest.raises(RuntimeError, match=rf"\({status}\): slow down") as failure:
+            decisions.score("t", "q", ["a", "b", "c", "d", "e"])
+        assert slept == pauses and "not-a-real-key" not in str(failure.value)
+    monkeypatch.setattr(transport.urllib.request, "urlopen", unreachable)
+    with pytest.raises(RuntimeError, match="no route"):
+        decisions.score("t", "q", ["a", "b", "c", "d", "e"])
+
+
+def test_the_rater_option_needs_its_key_before_anything_is_asked(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(transport.KEY_VARIABLE, raising=False)
+    file = tmp_path / "offer.json"
+    file.write_text(json.dumps(SCENARIO.to_dict()))
+    fake = Fake()
+    with pytest.raises(SystemExit, match="Set GEMINI_API_KEY"):
+        main(["run", str(file), "--rater", "gemini-decision-1"], model=fake)
+    assert fake.calls == []
+    with pytest.raises(RuntimeError, match="Set GEMINI_API_KEY"):
+        tools.react(SCENARIO.to_dict(), rater="gemini-decision-1")
+
+    main(["run", str(file), "--no-themes"], model=Fake(), rater=FakeScorer())
+    assert "Model: fake, rated by scorer." in capsys.readouterr().out
+    assert "rated by scorer" in (tmp_path / "offer" / "report.html").read_text()

@@ -3,10 +3,14 @@
 import atexit
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -15,6 +19,8 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 ATTEMPTS = 3
+DECISIONS_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
+KEY_VARIABLE = "GEMINI_API_KEY"
 
 
 class Model(Protocol):
@@ -22,6 +28,15 @@ class Model(Protocol):
     def name(self) -> str: ...
 
     def __call__(self, system: str, prompt: str) -> str: ...
+
+
+class Scorer(Protocol):
+    """Rates one text on ordered levels: a probability for each level, lowest first."""
+
+    @property
+    def name(self) -> str: ...
+
+    def score(self, text: str, question: str, levels: Sequence[str]) -> list[float]: ...
 
 
 @dataclass(frozen=True)
@@ -94,6 +109,47 @@ class ClaudeCLI:
         ):
             raise RuntimeError(f"The model command failed: {str(reply.get('result'))[:300]}")
         return cast(str, reply["result"]).strip()
+
+
+@dataclass(frozen=True)
+class GeminiDecisions:
+    """Google's Decisions API. It returns probabilities over the levels and writes no text."""
+
+    name: str = "gemini-decision-1"
+    timeout: float = 60.0
+    pause: float = 2.0
+
+    @staticmethod
+    def key() -> str:
+        key = os.environ.get(KEY_VARIABLE, "").strip()
+        if not key:
+            raise RuntimeError(f"Set {KEY_VARIABLE} to rate answers with a Gemini decision model.")
+        return key
+
+    def score(self, text: str, question: str, levels: Sequence[str]) -> list[float]:
+        question_body = {"type": "score", "instructions": question, "criteria": list(levels)}
+        body = {"model": self.name, "input": text, "questions": {"rating": question_body}}
+        request = urllib.request.Request(
+            DECISIONS_URL,
+            data=json.dumps(body).encode(),
+            headers={"x-goog-api-key": self.key(), "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                reply = cast(dict[str, Any], json.loads(response.read()))
+        except urllib.error.HTTPError as error:
+            if error.code == 429 or error.code >= 500:
+                time.sleep(self.pause)
+            detail = error.read().decode(errors="replace").strip()[:300]
+            raise RuntimeError(f"The decisions request failed ({error.code}): {detail}") from error
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+            raise RuntimeError(f"The decisions request failed: {error}") from error
+        try:
+            found = reply["answers"]["rating"]["probabilities"]
+            return [float(found[str(level)]) for level in range(len(levels))]
+        except (KeyError, TypeError, ValueError) as error:
+            raise RuntimeError("The decisions reply lacks a probability for a level") from error
 
 
 @dataclass
