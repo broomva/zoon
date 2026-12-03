@@ -104,9 +104,11 @@ Chat game logs are written from the chat transcript when `closed-loop` completes
 if the arm is still usable then, and are not read back by any run step. A later
 step that scores them first rebuilds them from the transcript, checked against
 `recall.json` `payload.chat.transcript.digest`, and requires the rebuilt bytes to
-match `closed-loop.json` `payload.chat_logs`. A failed rebuild makes `chat`
-unusable; that step records REPLAY in its own state if recall records no earlier
-cause, and the report prints both the recall record and the later step's record.
+match `closed-loop.json` `payload.chat_logs`. A transcript storage fault
+interrupts the step. Repeat the command after the fault clears. A replay failure
+makes `chat` unusable. That step records REPLAY in its own state if recall records
+no earlier cause, and the report prints both the recall record and the later
+step's record.
 
 The operator may use `python -m zoon.interaction.run closed-loop --end-chat REASON`
 or `python -m zoon.interaction.run recall --end-chat REASON`.

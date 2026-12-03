@@ -1071,3 +1071,70 @@ def test_steps_refuses_end_chat_for_held_out(tmp_path: Path) -> None:
     with pytest.raises(clients.GuardRefusal, match="accepted only for closed-loop or recall"):
         runner.steps.execute("held-out", end_chat="operator ended the arm")
     assert not runner.guard.directory.exists()
+
+
+@pytest.mark.parametrize("fault", ["storage", "mismatch"])
+def test_held_out_distinguishes_chat_storage_fault_from_replay_mismatch(
+    runner: run.Run,
+    monkeypatch: pytest.MonkeyPatch,
+    reduced_intervals: None,
+    stub_chance: None,
+    fault: str,
+) -> None:
+    groups = small_groups()
+    coded = small_decisions(groups)
+    arms = {
+        arm: {
+            cell: np.random.default_rng(201 + index * 19 + game_index).uniform(
+                0.07, 0.89, (score.SIMULATED_GROUPS, len(compare.SUMMARIES))
+            )
+            for game_index, cell in enumerate(GAMES)
+        }
+        for index, arm in enumerate((*BANDS, "chat"))
+    }
+    for ensembles in arms.values():
+        for cell in score.UNDEFINED_GAMES:
+            ensembles[cell][:, -1] = np.nan
+
+    monkeypatch.setattr(held_out, "read_groups", Mock(return_value=groups))
+    monkeypatch.setattr(
+        held_out, "coded_scores", Mock(return_value={a: coded[a] for a in BANDS[:2]})
+    )
+    monkeypatch.setattr(held_out, "band_ensembles", Mock(return_value={a: arms[a] for a in BANDS}))
+    monkeypatch.setattr(steps.Steps, "open_loop", Mock(return_value=coded["prompted"]))
+    monkeypatch.setattr(
+        runner.guard,
+        "recall_chat_record",
+        Mock(return_value={"status": "usable", "cause": None, "endings": [], "transcript": {}}),
+    )
+
+    if fault == "storage":
+        failure = chat.StorageInterruption("chat transcript could not be read")
+    else:
+        failure = chat.Unusable(chat.Cause.REPLAY)
+    monkeypatch.setattr(held_out, "chat_ensemble", Mock(side_effect=failure))
+
+    if fault == "storage":
+        with pytest.raises(chat.StorageInterruption, match="could not be read"):
+            runner.execute("held-out")
+        with runner.guard.lock():
+            state = runner.guard.state("held-out")
+        assert state is not None and state["status"] == "interrupted"
+        assert state["payload"].get("chat_endings", []) == []
+        assert state["payload"]["chat"]["status"] == "usable"
+        assert state["payload"]["chat"]["cause"] is None
+        monkeypatch.setattr(held_out, "chat_ensemble", Mock(return_value=arms["chat"]))
+
+    result = runner.execute("held-out")
+    assert result["status"] == "completed"
+    payload = result["payload"]
+    assert set(payload["h2"]) == {"alone", "prompted"}
+    assert set(payload["h3"]) == {"alone", "prompted"}
+    if fault == "storage":
+        assert payload["chat_comparison"] is not None
+        assert payload["chat"]["status"] == "usable"
+        assert payload.get("chat_endings", []) == []
+    else:
+        assert payload["chat_comparison"] is None
+        assert payload["chat"]["cause"] == "REPLAY"
+        assert payload["chat_endings"] == [{"step": "held-out", "cause": "REPLAY"}]
