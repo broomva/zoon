@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from tests.interaction_run_support import commit, git, repository
@@ -139,8 +140,9 @@ def test_report_refuses_a_different_untracked_file(runner: run.Run) -> None:
         runner.execute("report")
 
 
+@pytest.mark.parametrize("repair", [None, "Restore execution"])
 def test_report_retries_after_failed_atomic_replace(
-    runner: run.Run, monkeypatch: pytest.MonkeyPatch
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch, repair: str | None
 ) -> None:
     save_prior(runner, terminal="calibrate")
     with monkeypatch.context() as patch:
@@ -157,13 +159,73 @@ def test_report_retries_after_failed_atomic_replace(
     path = runner.guard.root / report.RESULT_PATH
     assert not path.exists()
     assert not list(path.parent.iterdir())
-    assert runner.execute("report")["payload"]["digest"] == guard.digest(path.read_bytes())
+    head = commit_repair(runner) if repair else None
+    assert runner.execute("report", repair=repair)["payload"]["digest"] == guard.digest(
+        path.read_bytes()
+    )
+    if head is not None:
+        assert_report_repair(runner, head)
+
+
+def test_report_lists_a_new_repair_and_updates_the_result(
+    runner: run.Run, capsys: pytest.CaptureFixture[str]
+) -> None:
+    save_prior(runner, terminal="calibrate")
+    first = runner.execute("report")
+    head = commit_repair(runner)
+    with pytest.raises(clients.GuardRefusal, match="changed code requires a declared repair"):
+        runner.execute("report")
+    second = runner.execute("report", repair="Restore execution")
+    assert first["payload"]["digest"] != second["payload"]["digest"]
+    assert "Result changed" in capsys.readouterr().out
+    assert_report_repair(runner, head)
+    assert runner.execute("report") == second
+
+
+def commit_repair(runner: run.Run) -> str:
+    root = runner.guard.root
+    (root / "src/code.py").write_text("value = 2\n")
+    return commit(root, "Restore execution")
+
+
+def assert_report_repair(runner: run.Run, head: str) -> None:
+    gate = runner.guard
+    text = (gate.root / report.RESULT_PATH).read_text()
+    binding = gate.binding()
+    assert binding is not None
+    (repair,) = binding["repairs"]
+    assert table_rows(text, "Repairs") == [
+        ["1", head, "Restore execution", "src/code.py", repair["digest"]]
+    ]
+    assert table_rows(text, "Files differing from registration") == [
+        ["src/code.py", "100644:" + guard.digest(b"value = 2\n")]
+    ]
+
+
+@pytest.mark.parametrize("repair", [None, "Restore execution"])
+def test_report_refuses_unrelated_changes_before_saving(
+    runner: run.Run, repair: str | None
+) -> None:
+    save_prior(runner, terminal="calibrate")
+    runner.execute("report")
+    gate = runner.guard
+    paths = [gate.directory / name for name in ("binding.json", "report.json")]
+    paths.append(gate.root / report.RESULT_PATH)
+    before = [path.read_bytes() for path in paths]
+    if repair is not None:
+        commit_repair(runner)
+    (gate.root / "docs/extra.md").write_text("A separate change\n")
+    commit(gate.root, "Update documentation")
+    with pytest.raises(clients.GuardRefusal, match="report must reproduce the same output"):
+        runner.execute("report", repair=repair)
+    assert [path.read_bytes() for path in paths] == before
 
 
 def scored_rows() -> dict[str, Any]:
     return {
         hypothesis: {
-            arm: held_out.comparison((1.0, 0.5, 1.5), 0.1) for arm in ("alone", "prompted")
+            arm: held_out.comparison(np.array([1.0, 0.5, 1.5]), 0.1)
+            for arm in ("alone", "prompted")
         }
         for hypothesis in ("h2", "h3")
     }
@@ -430,7 +492,6 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
     ]
     record = report.Record(
         "e" * 40,
-        "f" * 40,
         {"src/example.py": "100644:" + "b" * 64},
         [
             {
@@ -524,7 +585,6 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
         ["closed-loop", "b" * 40],
         ["recall", "c" * 40],
         ["held-out", "d" * 40],
-        ["report", "f" * 40],
     ]
     assert table_rows(text, "Repairs") == [
         ["1", "f" * 40, "Restore execution", "src/example.py", "c" * 64],

@@ -304,40 +304,53 @@ class Steps:
             laws = registered.read_fitted(directory / "fitted.json", manifest)
             amounts = registered.read_amounts(directory / "amounts.json", manifest)
             chat_status = self.report_chat_status(states)
-            raw = report.render(
-                outcome,
-                replay,
-                report.null_checks(laws["zoon"], amounts),
-                states,
-                {arm: law.candidate.count for arm, law in laws.items()},
-                self.report_record(),
-                chat_status,
+            null = report.null_checks(laws["zoon"], amounts)
+            fitted = {arm: law.candidate.count for arm, law in laws.items()}
+
+            def render(record: report.Record) -> bytes:
+                return report.render(outcome, replay, null, states, fitted, record, chat_status)
+
+            record = report.Record(
+                self.guard.registered_commit,
+                {n: v for n, v in self.guard.differences.items() if n != report.RESULT_PATH},
+                self.guard.repairs,
             )
+            raw = render(record)
             chat.protect(raw.decode())
+            old = self.guard.state("report")
+            prior = self.report_before_repairs(record, old)
             result = self.guard.save(
                 "report",
                 {"outcome": outcome, "digest": digest(raw), "chat": chat_status},
                 families=("decision", "chat"),
                 status="completed",
+                report_before_repairs=digest(render(prior)) if prior is not None else None,
             )
             path = self.guard.root / report.RESULT_PATH
             self.write_report(path, raw)
+            if old and old["payload"]["digest"] != result["payload"]["digest"]:
+                print("[report] Result changed after a declared repair.")
             return result
 
-    def report_record(self) -> report.Record:
-        old = self.guard.state("report")
-        repairs = self.guard.repairs
-        if old:
-            # Publication itself can change HEAD. Preserve the first report's provenance.
-            repairs = repairs[
-                : next((r["number"] for r in repairs if r["digest"] == old["repair"]), 0)
-            ]
-        return report.Record(
-            self.guard.registered_commit,
-            old["commit"] if old else self.guard.commit,
-            old["differences"] if old else self.guard.differences,
-            repairs,
-        )
+    @staticmethod
+    def report_before_repairs(
+        record: report.Record, old: dict[str, Any] | None
+    ) -> report.Record | None:
+        if old is None:
+            return None
+        count = next((r["number"] for r in record.repairs if r["digest"] == old["repair"]), 0)
+        new_repairs = record.repairs[count:]
+        if not new_repairs:
+            return None
+        # Rebuild with only the new repairs undone. Other changes must still match the old digest.
+        differences = dict(record.differences)
+        for repair in new_repairs:
+            for name in repair["files"]:
+                if name in old["differences"]:
+                    differences[name] = old["differences"][name]
+                else:
+                    differences.pop(name, None)
+        return report.Record(record.registered, differences, record.repairs[:count])
 
     def report_chat_status(self, states: list[dict[str, Any]]) -> dict[str, str | None]:
         status = report.chat_status(states)

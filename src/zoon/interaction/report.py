@@ -453,14 +453,12 @@ def receipts(states: Sequence[dict[str, Any]]) -> list[str]:
 @dataclass(frozen=True)
 class Record:
     registered: str
-    commit: str
     differences: Mapping[str, str]
     repairs: Sequence[dict[str, Any]]
 
     def lines(self, states: Sequence[dict[str, Any]]) -> list[str]:
         commits = [("Registration", self.registered)]
         commits.extend((state["step"], state["commit"]) for state in states)
-        commits.append(("report", self.commit))
         return [
             *table("Commits", ("Step", "Commit"), commits),
             *table(

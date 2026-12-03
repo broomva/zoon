@@ -319,10 +319,8 @@ class Guard:
                 raise clients.GuardRefusal("report requires completed steps or a terminal outcome")
             if git(self.root, "rev-parse", "HEAD") != self.commit:
                 raise clients.GuardRefusal("HEAD moved during checkout verification")
-            atomic(
-                self.directory / "binding.json",
-                {**self.identity, "schema": SCHEMA, "repairs": self.repairs},
-            )
+            if step != "report":
+                self._save_binding()
             self.checked_step = step
         except chat.GuardRefusal as error:
             raise clients.GuardRefusal(str(error)) from None
@@ -332,6 +330,12 @@ class Guard:
             raise clients.GuardRefusal(
                 "guard could not verify inputs: " + type(error).__name__
             ) from None
+
+    def _save_binding(self) -> None:
+        atomic(
+            self.directory / "binding.json",
+            {**self.identity, "schema": SCHEMA, "repairs": self.repairs},
+        )
 
     def _checkout(self, repair: str | None) -> None:
         self.commit = git(self.root, "rev-parse", "HEAD")
@@ -546,6 +550,7 @@ class Guard:
         families: tuple[str, ...],
         status: str,
         reason: str = "",
+        report_before_repairs: str | None = None,
     ) -> dict[str, Any]:
         self._require_lock()
         if self.checked_step != step:
@@ -574,9 +579,16 @@ class Guard:
         }
         result = {**state, "digest": digest(encoded(state))}
         if old and old["status"] == "completed":
-            if result["payload_digest"] != old["payload_digest"]:
+            if result["payload_digest"] == old["payload_digest"]:
+                return old
+            if (
+                result["repair"] == old["repair"]
+                or report_before_repairs is None
+                or {**payload, "digest": report_before_repairs} != old["payload"]
+            ):
                 raise clients.GuardRefusal("report must reproduce the same output")
-            return old
+        if step == "report":
+            self._save_binding()
         atomic(self.directory / f"{step}.json", result)
         return result
 
