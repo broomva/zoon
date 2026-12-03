@@ -474,6 +474,7 @@ def test_operator_cli_records_reason_and_completes_the_step(
         return runner
 
     monkeypatch.setattr(run, "Run", local)
+    monkeypatch.setattr(chat, "RUN", True)
     assert run.main(["closed-loop", "--end-chat", "Requests remain unavailable", "--stub"]) == 0
     output = capsys.readouterr()
     assert output.err == ""

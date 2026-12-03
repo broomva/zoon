@@ -783,6 +783,7 @@ def test_flag_on_recorded_ending_prints_the_record(
         return runner
 
     monkeypatch.setattr(run, "Run", local)
+    monkeypatch.setattr(chat, "RUN", True)
     assert run.main([step, "--stub", "--end-chat", "Second reason"]) == 0
     done = state(runner, step)
     assert not runner.steps.ended
@@ -852,6 +853,7 @@ def test_cli_routes_operator_flag_in_either_mode(
 
     monkeypatch.setattr(runner, "execute", execute)
     monkeypatch.setattr(run, "Run", local)
+    monkeypatch.setattr(chat, "RUN", True)
     assert run.main([step, "--end-chat", "Unavailable", *(["--stub"] if stub else [])]) == 0
     assert capsys.readouterr().err == ""
 
@@ -916,6 +918,7 @@ def test_command_prints_no_effect_once_after_completion(
 
     monkeypatch.setattr(run, "Run", local)
     capsys.readouterr()
+    monkeypatch.setattr(chat, "RUN", True)
     assert run.main([step, "--stub", "--end-chat", "Unavailable"]) == 0
     assert capsys.readouterr().out.count("flag had no effect") == 1
 
@@ -985,6 +988,7 @@ def test_effective_flag_prints_only_ending(
 
     monkeypatch.setattr(run, "Run", local)
     capsys.readouterr()
+    monkeypatch.setattr(chat, "RUN", True)
     assert run.main([step, "--stub", "--end-chat", "Unavailable"]) == 0
     output = capsys.readouterr().out
     assert '"cause": "OPERATOR"' in output
