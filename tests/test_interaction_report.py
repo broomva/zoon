@@ -1065,3 +1065,41 @@ def test_all_five_steps_write_the_same_report_from_synthetic_seals(
         assert f"- game log {name}: passed\n" in text
     for name in closed["simulations"]["prompted"]:
         assert f"- prompted transcript {name}: passed\n" in text
+
+
+def test_closed_channel_null_replaces_every_peer_with_both_extreme_bands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    law = registered.read_fitted()["zoon"]
+    amounts = registered.read_amounts()
+    original = kernel.play
+    peer_games: list[tuple[str, str, int, bool, tuple[int, ...]]] = []
+
+    def record(
+        game: kernel.Game,
+        agents: Sequence[kernel.Agent],
+        amounts: kernel.Amounts,
+        seed: int,
+        group: str,
+        *,
+        open_channel: bool,
+    ) -> kernel.Run:
+        focal = [seat for seat, agent in enumerate(agents) if isinstance(agent, kernel.Coded)]
+        if len(focal) == 1:
+            peers = tuple(
+                int(np.argmax(agent(kernel.View(game, seat, (), open_channel))))
+                for seat, agent in enumerate(agents)
+                if seat != focal[0]
+            )
+            peer_games.append((game.cell, group, focal[0], open_channel, peers))
+        return original(game, agents, amounts, seed, group, open_channel=open_channel)
+
+    monkeypatch.setattr(kernel, "play", record)
+    checks = report.null_checks(law, amounts)
+    assert checks["Replacing peers' play preserves closed-channel probabilities"]
+    assert peer_games == [
+        (cell, f"registered|{cell}|0", seat, False, (band,) * (game.size - 1))
+        for cell, game in sorted(GAMES.items())
+        for seat in range(game.size)
+        for band in (0, 4)
+    ]

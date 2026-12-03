@@ -76,8 +76,10 @@ comparisons have been computed on all 143 held-out groups with every registered
 decision-model request answered. If both comparisons were computed and either does
 not meet the rule, the hypothesis is failed; if a comparison could not be computed,
 there is no verdict. If `prompted.fit` raises on the 512 recorded
-answers, or a step cannot be completed without a change that is not a permitted
-repair, both hypotheses receive no verdict and the report says why.
+answers, both hypotheses receive no verdict and the report says why. If a step
+cannot be completed within the permitted repairs, the maintainer stops the run
+and publishes both no-verdict outcomes in the repository by hand. The run has
+no command for this outcome.
 
 **What ends the run, and what only interrupts it.** Both hypotheses receive
 "no verdict" if the decision model is withdrawn or reports another version; the
@@ -688,11 +690,15 @@ million input tokens and zero per million output tokens, read on 2026-11-15.
 **Chat-model bound in US dollars: 2543.10329600.** The committed spending script
 produces this for one pass, including the recall requests, with at most 2048
 output tokens per call. Retries are paid from the same chat cap.
-Read the published [Vertex pricing page](https://cloud.google.com/vertex-ai/generative-ai/pricing)
-on the day of registration and record the prices and read date with the bound.
+Confirm the following values against the published
+[Vertex pricing page](https://cloud.google.com/vertex-ai/generative-ai/pricing)
+before tagging.
+
+- **Vertex prices to confirm.** 4.00 US dollars per million input tokens and
+  20.00 US dollars per million output tokens.
+- **Vertex read date to confirm.** 2026-11-21 (provisional).
 Prices for `gemini-4-carbon` were read on 2026-11-21 from the provider's
-[pricing page](https://ai.google.dev/gemini-api/docs/pricing) and are to be confirmed
-on the Vertex page on the day of registration. Its listed price changes on
+[pricing page](https://ai.google.dev/gemini-api/docs/pricing). Its listed price changes on
 2026-12-01; the bound uses the higher price. The lower price runs through
 2026-11-30 (`chat_prices.LOW_THROUGH = "2026-11-30"`).
 
@@ -788,8 +794,10 @@ The two null-interaction checks on the committed numbers are tests that must
 pass before registration; the report repeats them and prints the result:
 with the others' weight set to zero, the sequence of bands and points of every
 seat and round of the 100 registered groups of every game is equal under an open
-and a closed channel; with the channel closed, replacing the other seats' play
-by any other play leaves each seat's five probabilities exactly equal.
+and a closed channel. For group 0 of each game with the channel closed, each
+seat's five probabilities are compared with the other seats all playing the
+lowest band and then all playing the highest band. The probabilities must be
+exactly equal.
 `alone` is a separately fitted comparator, not this null test.
 
 ## Reported beside the verdicts
@@ -903,7 +911,9 @@ Influence between people; reading and interaction together; beliefs about belief
 punishment, communication or changing ties; decision timing, needs or decaying
 memory. No adequacy claim for behaviour beyond these summaries, no generalisation
 beyond these games, no authors' model fitted to all groups, and no classic decline
-of cooperation. These sessions have an uncertain end.
+of cooperation. These sessions have an uncertain end. The `prompted` arm asks
+for probabilities directly; asking for a written answer and mapping it to the
+bands afterwards was not tested.
 
 ## Deviations
 
