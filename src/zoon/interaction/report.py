@@ -21,9 +21,11 @@ def verdicts(
 ) -> dict[str, str]:
     for state in states:
         if state["status"] == "terminal":
-            return {**state["payload"]["outcome"], "reason": state["reason"]}
-    held = payload_for(states, "held-out")
-    outcome = dict(held.get("outcome", {"H2": "no verdict", "H3": "no verdict"}))
+            outcome = {**state["payload"]["outcome"], "reason": state["reason"]}
+            break
+    else:
+        held = payload_for(states, "held-out")
+        outcome = dict(held.get("outcome", {"H2": "no verdict", "H3": "no verdict"}))
     failures = sorted(check for check, status in (replay or {}).items() if status == "failed")
     if failures:
         outcome.update({"H3": "no verdict", "H3 replay": ", ".join(failures)})
@@ -155,13 +157,16 @@ def cell(value: object) -> str:
     return public_text(str(value)).replace("|", r"\|").replace("\n", "<br>")
 
 
-def table(title: str, columns: Sequence[str], rows: Sequence[Sequence[object]]) -> list[str]:
+def table(
+    title: str, columns: Sequence[str], rows: Sequence[Sequence[object]], note: str = ""
+) -> list[str]:
     if not rows:
         return []
     return [
         "",
         f"## {title}",
         "",
+        *([note, ""] if note else []),
         "| " + " | ".join(columns) + " |",
         "| " + " | ".join("---" for _ in columns) + " |",
         *("| " + " | ".join(map(cell, row)) + " |" for row in rows),
@@ -175,12 +180,25 @@ def payload_for(states: Sequence[dict[str, Any]], step: str) -> dict[str, Any]:
     return {}
 
 
-def scores(held: Mapping[str, Any], chat_usable: bool) -> list[str]:
+def scores(held: Mapping[str, Any], outcome: Mapping[str, str], chat_usable: bool) -> list[str]:
     primary = [
-        (hypothesis.upper(), arm, *(row[key] for key in COMPARISON_FIELDS))
-        for hypothesis in ("h2", "h3")
-        for arm, row in sorted(held.get(hypothesis, {}).items())
+        (
+            hypothesis,
+            arm,
+            *(
+                "no verdict"
+                if key == "verdict" and outcome[hypothesis] == "no verdict"
+                else row[key]
+                for key in COMPARISON_FIELDS
+            ),
+        )
+        for hypothesis in ("H2", "H3")
+        for arm, row in sorted(held.get(hypothesis.lower(), {}).items())
     ]
+    note = (
+        "Rows marked no verdict retain numbers computed before the run ended or a replay "
+        "check failed. Those numbers decide nothing."
+    )
     comparisons = (
         "Hypothesis",
         "Comparator",
@@ -190,12 +208,19 @@ def scores(held: Mapping[str, Any], chat_usable: bool) -> list[str]:
         "Lower > 0",
         "Comparison verdict",
     )
-    lines = table("Gating comparisons", comparisons, primary)
+    lines = table(
+        "Gating comparisons",
+        comparisons,
+        primary,
+        note if any(row[-1] == "no verdict" for row in primary) else "",
+    )
+    twins = [row for row in primary if row[1] == "alone"]
     lines.extend(
         table(
             "Own twin (same comparisons with alone)",
             comparisons,
-            [row for row in primary if row[1] == "alone"],
+            twins,
+            note if any(row[-1] == "no verdict" for row in twins) else "",
         )
     )
     lines.extend(
@@ -464,7 +489,7 @@ def render(
     final_chat: Mapping[str, str | None],
 ) -> bytes:
     lines = ["# Interaction test result", "", *render_verdicts(outcome)]
-    lines.extend(scores(payload_for(states, "held-out"), final_chat["status"] == "usable"))
+    lines.extend(scores(payload_for(states, "held-out"), outcome, final_chat["status"] == "usable"))
     lines.extend(["", "Supervision of the arms is unequal."])
     lines.extend(calibration(payload_for(states, "calibrate"), fitted))
     lines.extend(["", "## Null-interaction checks", ""])

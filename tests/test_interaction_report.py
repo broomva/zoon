@@ -18,6 +18,7 @@ from zoon.interaction import (
     data,
     decisions,
     guard,
+    held_out,
     kernel,
     prompted,
     registered,
@@ -159,7 +160,16 @@ def test_report_retries_after_failed_atomic_replace(
     assert runner.execute("report")["payload"]["digest"] == guard.digest(path.read_bytes())
 
 
-def save_band_result(runner: run.Run) -> str:
+def scored_rows() -> dict[str, Any]:
+    return {
+        hypothesis: {
+            arm: held_out.comparison((1.0, 0.5, 1.5), 0.1) for arm in ("alone", "prompted")
+        }
+        for hypothesis in ("h2", "h3")
+    }
+
+
+def save_band_result(runner: run.Run, terminal: guard.Outcome | None = None) -> str:
     gate = runner.guard
     directory = gate.root / "interaction"
     amounts = registered.read_amounts(directory / "amounts.json", directory / "data-manifest.json")
@@ -187,10 +197,23 @@ def save_band_result(runner: run.Run) -> str:
         gate.save("closed-loop", payload, families=("decision", "chat"), status="completed")
         for step, payload in (
             ("recall", {}),
-            ("held-out", {"outcome": {"H2": "passed", "H3": "failed"}}),
+            ("held-out", {**scored_rows(), "outcome": {"H2": "passed", "H3": "passed"}}),
         ):
             gate.before(step)
-            gate.save(step, payload, families=("decision", "chat"), status="completed")
+            stopped = terminal if step == "held-out" else None
+            if stopped is not None:
+                payload["outcome"] = {
+                    "H2": "no verdict",
+                    "H3": "no verdict",
+                    "reason": stopped.name,
+                }
+            gate.save(
+                step,
+                payload,
+                families=("decision", "chat"),
+                status="terminal" if stopped else "completed",
+                reason=stopped.value if stopped else "",
+            )
     return next(iter(outputs))
 
 
@@ -216,13 +239,38 @@ def test_report_checks_game_and_prompted_replay(
     assert outcome["H2"] == "passed"
     assert "- H2: passed\n" in text
     if fault == "none":
-        assert outcome["H3"] == "failed"
-        assert "- H3: failed\n" in text
+        assert outcome["H3"] == "passed"
+        assert "- H3: passed\n" in text
         assert f"- prompted transcript {name}: passed\n" in text
     else:
         assert outcome["H3"] == "no verdict"
         assert f"- H3: no verdict\n- H3 replay: {fault} {name}\n" in text
         assert f"- {fault} {name}: failed\n" in text
+        assert_comparison_verdicts(text, ["passed", "passed", "no verdict", "no verdict"])
+
+
+def assert_comparison_verdicts(text: str, expected: list[str]) -> None:
+    for title, verdicts in (
+        ("Gating comparisons", expected),
+        ("Own twin (same comparisons with alone)", expected[::2]),
+    ):
+        assert f"## {title}\n\nRows marked no verdict" in text
+        rows = table_rows(text, title)
+        assert [row[-1] for row in rows] == verdicts
+        assert all(row[2:-1] == ["1.0", "0.5", "1.5", "0.1", "yes", "yes"] for row in rows)
+
+
+@pytest.mark.parametrize("terminal", [guard.Outcome.TIME_LIMIT, guard.Outcome.WITHDRAWN])
+def test_terminal_report_keeps_partial_scores_without_comparison_verdicts(
+    runner: run.Run, monkeypatch: pytest.MonkeyPatch, terminal: guard.Outcome
+) -> None:
+    name = save_band_result(runner, terminal)
+    monkeypatch.setattr(kernel, "replay", Mock(side_effect=ValueError("replay failed")))
+    runner.execute("report")
+    text = (runner.guard.root / report.RESULT_PATH).read_text()
+    assert f"- H2: no verdict\n- H3: no verdict\n- H3 replay: game log {name}\n" in text
+    assert f"- Run ended: {terminal.value}\n" in text
+    assert_comparison_verdicts(text, ["no verdict"] * 4)
 
 
 def test_report_repeats_both_null_checks_on_verified_numbers(
@@ -251,8 +299,9 @@ def test_report_repeats_both_null_checks_on_verified_numbers(
 
 
 def table_rows(text: str, title: str) -> list[list[str]]:
-    section = text.partition(f"## {title}\n\n")[2]
-    return [row[2:-2].split(" | ") for row in section.split("\n\n")[0].splitlines()[2:]]
+    section = text.partition(f"## {title}\n\n")[2].partition("\n## ")[0]
+    rows = [line for line in section.splitlines() if line.startswith("| ")]
+    return [row[2:-2].split(" | ") for row in rows[2:]]
 
 
 def test_report_renders_saved_scores_and_provenance_by_value() -> None:
@@ -406,10 +455,10 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
         "- H2: no verdict\n- H3: no verdict\n- Run ended: " + guard.Outcome.TIME_LIMIT.value in text
     )
     comparisons = [
-        ["H2", "alone", "-0.0011", "-0.0022", "0.0067", "0.0052", "no", "no", "failed"],
-        ["H2", "prompted", "-0.0013", "-0.0022", "0.0067", "0.0052", "no", "no", "failed"],
-        ["H3", "alone", "0.0031", "0.0001", "0.0043", "0.0031", "yes", "yes", "passed"],
-        ["H3", "prompted", "0.0032", "0.0001", "0.0043", "0.0031", "yes", "yes", "passed"],
+        ["H2", "alone", "-0.0011", "-0.0022", "0.0067", "0.0052", "no", "no", "no verdict"],
+        ["H2", "prompted", "-0.0013", "-0.0022", "0.0067", "0.0052", "no", "no", "no verdict"],
+        ["H3", "alone", "0.0031", "0.0001", "0.0043", "0.0031", "yes", "yes", "no verdict"],
+        ["H3", "prompted", "0.0032", "0.0001", "0.0043", "0.0031", "yes", "yes", "no verdict"],
     ]
     assert table_rows(text, "Gating comparisons") == comparisons
     assert table_rows(text, "Own twin (same comparisons with alone)") == comparisons[::2]
