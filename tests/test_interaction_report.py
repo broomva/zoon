@@ -2,6 +2,7 @@
 
 import json
 import shutil
+from collections.abc import Sequence
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
@@ -27,6 +28,7 @@ from zoon.interaction import (
     run,
     score,
     simulation,
+    steps,
 )
 from zoon.interaction.games import GAMES
 from zoon.pilot import clients
@@ -424,6 +426,103 @@ def test_report_rejects_invalid_simulation_slots(
     }
 
 
+@pytest.mark.parametrize(
+    ("delta", "matches"), [(0.0, True), (5e-13, True), (2e-12, False), (None, False)]
+)
+def test_prompted_matches_checks_each_late_intent(delta: float | None, matches: bool) -> None:
+    game = GAMES["2-FE"]
+    amounts = registered.read_amounts()
+    calibration = prompted.Recalibration(1.2, (0.1, 0.2, 0.3, 0.4))
+    used = np.array([0.05, 0.1, 0.15, 0.3, 0.4])
+    entries: dict[str, clients.Entry] = {}
+    response = clients.Response(
+        dict(zip(prompted.ANSWERS, used.tolist(), strict=True)), None, "", "decision", 2, 1
+    )
+
+    def agent(view: kernel.View) -> report.Floats:
+        request = simulation.decision_request(view)
+        key = decisions.request_key(request)
+        expected = calibration.apply(used)
+        if view.seat == 1 and len(view.history) == kernel.ROUNDS - 1:
+            if delta is None:
+                return expected
+            expected[2] += delta
+        entries[key] = clients.Entry(key, request, response)
+        return expected
+
+    game_log = kernel.play(game, [agent] * game.size, amounts, 13, "registered|2-FE|0")
+    assert report.prompted_matches(game_log, calibration, entries) is matches
+
+
+@pytest.mark.parametrize("fault", ["none", "channel", "peers"])
+def test_null_checks_detect_each_interaction(monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    law = registered.read_fitted()["zoon"]
+    amounts = registered.read_amounts()
+    monkeypatch.setattr(report, "GAMES", {"2-FE": GAMES["2-FE"]})
+    monkeypatch.setattr(score, "SIMULATED_GROUPS", 1)
+
+    def play(
+        game: kernel.Game,
+        agents: Sequence[kernel.Agent],
+        _amounts: kernel.Amounts,
+        _seed: int,
+        _group: str,
+        *,
+        open_channel: bool,
+    ) -> kernel.Run:
+        peers = [
+            (seat, agent)
+            for seat, agent in enumerate(agents)
+            if not isinstance(agent, kernel.Coded)
+        ]
+        if fault == "channel" and not peers:
+            band = int(open_channel)
+        elif fault == "peers" and peers:
+            seat, peer = peers[0]
+            band = int(np.argmax(peer(kernel.View(game, seat, (), open_channel))))
+        else:
+            band = 0
+        log = tuple(
+            json.dumps(
+                {
+                    "kind": "intent",
+                    "seat": seat,
+                    "band": band,
+                    "points": band,
+                    "returned": [float(i == band) for i in range(5)],
+                }
+            )
+            for seat in range(game.size)
+        )
+        return kernel.Run((), log)
+
+    monkeypatch.setattr(kernel, "play", play)
+    assert report.null_checks(law, amounts) == {
+        "Zero others' weight preserves bands and points": fault != "channel",
+        "Replacing peers' play preserves closed-channel probabilities": fault != "peers",
+    }
+
+
+def test_write_report_replaces_an_existing_result(tmp_path: Path) -> None:
+    path = tmp_path / report.RESULT_PATH
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"stale result")
+    steps.Steps.write_report(path, b"current result")
+    assert path.read_bytes() == b"current result"
+
+
+def test_write_report_refuses_a_symlink(tmp_path: Path) -> None:
+    target = tmp_path / "other.md"
+    target.write_bytes(b"other document")
+    path = tmp_path / report.RESULT_PATH
+    path.parent.mkdir(parents=True)
+    path.symlink_to(target)
+    with pytest.raises(clients.GuardRefusal, match="report output cannot use a symlink"):
+        steps.Steps.write_report(path, b"current result")
+    assert path.is_symlink()
+    assert target.read_bytes() == b"other document"
+
+
 def test_report_repeats_both_null_checks_on_verified_numbers(
     runner: run.Run, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -457,22 +556,12 @@ def table_rows(text: str, title: str) -> list[list[str]]:
 
 def test_report_renders_saved_scores_and_provenance_by_value() -> None:
     h2 = {
-        "estimate": -0.0011,
-        "lower": -0.0022,
-        "upper": 0.0067,
-        "threshold": 0.0052,
-        "estimate_passes": False,
-        "lower_passes": False,
-        "verdict": "failed",
+        "alone": held_out.comparison(np.array([0.0054, -0.0022, 0.0067]), 0.0052),
+        "prompted": held_out.comparison(np.array([0.0013, 0.0002, 0.0071]), 0.0053),
     }
     h3 = {
-        "estimate": 0.0031,
-        "lower": 0.0001,
-        "upper": 0.0043,
-        "threshold": 0.0031,
-        "estimate_passes": True,
-        "lower_passes": True,
-        "verdict": "passed",
+        "alone": held_out.comparison(np.array([0.0031, 0.0001, 0.0043]), 0.0032),
+        "prompted": held_out.comparison(np.array([0.0037, 0.0004, 0.0045]), 0.0035),
     }
     states = [
         {
@@ -553,13 +642,12 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
         {
             "step": "held-out",
             "commit": "d" * 40,
-            "status": "terminal",
-            "reason": guard.Outcome.TIME_LIMIT.value,
+            "status": "completed",
             "transcripts": {},
             "payload": {
-                "outcome": {"H2": "no verdict", "H3": "no verdict", "reason": "TIME_LIMIT"},
-                "h2": {"alone": h2, "prompted": {**h2, "estimate": -0.0013}},
-                "h3": {"alone": h3, "prompted": {**h3, "estimate": 0.0032}},
+                "outcome": {"H2": "failed", "H3": "failed"},
+                "h2": h2,
+                "h3": h3,
                 "below_floor": {"alone": 101, "prompted": 22, "zoon": 33},
                 "h2_rescored": {"alone": [0.0, -0.2, 0.9], "prompted": [0.2, -0.1, 0.3]},
                 "summaries": {"alone": {"movement": [-0.5, -0.99, 0.19]}},
@@ -601,14 +689,12 @@ def test_report_renders_saved_scores_and_provenance_by_value() -> None:
         record,
         report.chat_status(states),
     ).decode()
-    assert (
-        "- H2: no verdict\n- H3: no verdict\n- Run ended: " + guard.Outcome.TIME_LIMIT.value in text
-    )
+    assert "- H2: failed\n- H3: failed\n" in text
     comparisons = [
-        ["H2", "alone", "-0.0011", "-0.0022", "0.0067", "0.0052", "no", "no", "no verdict"],
-        ["H2", "prompted", "-0.0013", "-0.0022", "0.0067", "0.0052", "no", "no", "no verdict"],
-        ["H3", "alone", "0.0031", "0.0001", "0.0043", "0.0031", "yes", "yes", "no verdict"],
-        ["H3", "prompted", "0.0032", "0.0001", "0.0043", "0.0031", "yes", "yes", "no verdict"],
+        ["H2", "alone", "0.0054", "-0.0022", "0.0067", "0.0052", "yes", "no", "failed"],
+        ["H2", "prompted", "0.0013", "0.0002", "0.0071", "0.0053", "no", "yes", "failed"],
+        ["H3", "alone", "0.0031", "0.0001", "0.0043", "0.0032", "no", "yes", "failed"],
+        ["H3", "prompted", "0.0037", "0.0004", "0.0045", "0.0035", "yes", "yes", "passed"],
     ]
     assert table_rows(text, "Gating comparisons") == comparisons
     assert table_rows(text, "Own twin (same comparisons with alone)") == comparisons[::2]
