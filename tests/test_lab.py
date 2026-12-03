@@ -150,7 +150,7 @@ def test_mcp_stdio_when_extra_is_installed() -> None:
                 "ask",
             }
             response = await client.call_tool("simulate", {"scenario": {"groups": 2}})
-            assert not response.isError
-            assert response.structuredContent["result"]["scope"] == SCOPE
+            assert not response.is_error
+            assert response.structured_content["result"]["scope"] == SCOPE
 
     asyncio.run(asyncio.wait_for(use_server(), timeout=20))
