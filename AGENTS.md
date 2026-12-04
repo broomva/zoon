@@ -1,6 +1,6 @@
 # zoon: agent primer
 
-Simulated individuals and what happens when they interact, with every claim checked or labelled.
+Simulated individuals and what happens when they interact.
 `README.md` states what is established and what is exploratory; `docs/design.md` is the design.
 
 This file stands alone. Codex and Antigravity load no primer from the folders above this
@@ -8,7 +8,8 @@ repository, so nothing here relies on one. `CLAUDE.md` holds `@AGENTS.md`: edit 
 
 ## Before a change
 
-- The checks are the steps of the two jobs in `.github/workflows/ci.yml`: run each of them before a commit. That file is the list, and this primer does not repeat it.
+- CI is `.github/workflows/ci.yml`, in two jobs: run the steps of both before a commit. This primer does not repeat them.
+- CI does not check every rule. `docs/design.md` (the conditions before the first public commit, and open questions 6 and 7) forbids committing a transcript before the provider's terms are read, or a dataset without an explicit licence.
 - The test files are split into groups in `tests/ci_shards.py`. A new test file goes into one of them in the same change.
 - Branch off `main` before the first edit. A change lands through a pull request on `broomva/zoon`; do not push to `main`.
 
