@@ -8,9 +8,8 @@ repository, so nothing here relies on one. `CLAUDE.md` holds `@AGENTS.md`: edit 
 
 ## Before a change
 
-- Run the static job of CI: `uv sync --locked --extra groups`, then `uv run ruff check`, `uv run ruff format --check`, `uv run pyright` and `uv run python -m tests.ci_shards --check`. That last command runs no test.
-- CI runs the tests as a second job, in three groups (`steps`, `service`, `remaining`). After `uv sync --locked --extra groups --extra mcp` and `uv run --extra groups python -m zoon.interaction.data`, which downloads the public data set, it runs `uv run --extra groups --extra mcp python -m tests.ci_shards <group>` with `ZOON_REQUIRE_TRAINING=1` set.
-- The groups are listed in `tests/ci_shards.py`. A new test file goes into one of them in the same change.
+- The checks are the steps of the two jobs in `.github/workflows/ci.yml`: run each of them before a commit. That file is the list, and this primer does not repeat it.
+- The test files are split into groups in `tests/ci_shards.py`. A new test file goes into one of them in the same change.
 - Branch off `main` before the first edit. A change lands through a pull request on `broomva/zoon`; do not push to `main`.
 
 ## What the files here do not say
