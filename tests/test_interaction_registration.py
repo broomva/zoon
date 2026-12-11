@@ -257,6 +257,7 @@ def rows() -> Iterable[Row]:
         Row("512 recalibration calls", (int(spending("recalibration", "calls")),)),
         Row("512 disguise calls", (int(spending("disguise", "calls")),)),
         Row("44,000 closed-loop calls", (int(spending("closed loop", "calls")),)),
+        Row("the 44,000 one-at-a-time calls", (int(spending("chat closed loop", "calls")),)),
         Row("request has at most 4 attempts, so one pass", (transport[0],)),
         Row("plus 400 per decision call", literal_in(pilot_budget.input_tokens, "400")),
         Row("0.042 US dollars per million input tokens", (prices.DECISION.input_per_million,)),
@@ -264,11 +265,10 @@ def rows() -> Iterable[Row]:
         Row("Chat-model bound in US dollars: 2543.10329600", (spending("chat total", "USD <="),)),
         Row("on 2026-11-21 from the provider's", (chat_prices.READ,)),
         Row(
-            "**Vertex prices to confirm.** 4.00 US dollars per million input tokens and "
+            "4.00 US dollars per million input tokens and "
             "20.00 US dollars per million output tokens",
             (chat_prices.HIGH.input_per_million, chat_prices.HIGH.output_per_million),
         ),
-        Row("**Vertex read date to confirm.** 2026-11-21", (chat_prices.READ,)),
         Row("2026-12-01; the bound uses the higher price", (chat_prices.HIGH_FROM,)),
         Row("lower price runs through 2026-11-30", (chat_prices.LOW_THROUGH,)),
         Row('LOW_THROUGH = "2026-11-30"', (chat_prices.LOW_THROUGH,)),
@@ -549,6 +549,31 @@ NON_CONSTANTS = (
     ),
     Exemption("in one reply was 359", "historical output-limit token maximum"),
     Exemption("These 64 calls", "historical output-limit probe total"),
+    Exemption(
+        "On 2026-12-03 the decision model was sent the four committed format-check requests "
+        "once, and all four replies were usable. The chat model was sent the 12 format-check "
+        "calls once, and all 12 replies were usable, with at most 297 thinking tokens in one "
+        "reply. A second run of the same 12 ended in a transport interruption and printed "
+        "nothing, so the number of its calls that were answered is unknown. One committed "
+        "first-round request and one twentieth-round request were then sent with timing "
+        "recorded. Of 4 requests under the client's 30-second limit, 3 were answered, 5 "
+        "attempts timed out, and one request failed all four attempts. All 5 requests under a "
+        "240-second limit were answered, in 3.7 to 53.6 seconds. There were also 3 model metadata "
+        "requests.",
+        "historical format and timing probes",
+    ),
+    Exemption("format-check-decision-2026-12-03.txt", "probe record filename", 2),
+    Exemption("format-check-chat-2026-12-03.txt", "probe record filename", 2),
+    Exemption("chat-latency-2026-12-03.txt", "probe record filename", 2),
+    Exemption(
+        "On 2026-12-03, individual replies took about 3 to 54 seconds against the client's "
+        "30-second limit, and one request failed all four attempts.",
+        "historical timing probe results",
+    ),
+    Exemption("the 44,000 one-at-a-time calls", "request granularity"),
+    Exemption("was read on 2026-12-03", "Vertex pricing source read date"),
+    Exemption("standard tier for `gemini-4-carbon`", "Vertex model identifier"),
+    Exemption("4.40 and 22.00 on non-global endpoints", "unused non-global Vertex rates"),
     Exemption("1. `python -m zoon.interaction.run calibrate`", "step list numbering"),
     Exemption("2. `python -m zoon.interaction.run closed-loop`", "step list numbering"),
     Exemption("3. `python -m zoon.interaction.run recall`", "step list numbering"),

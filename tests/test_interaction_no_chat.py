@@ -136,11 +136,7 @@ def synthetic_run(
         monkeypatch.setattr(run, "Run", local)
         states: dict[str, Any] = {}
         for step in run.ORDER:
-            command = [step]
-            if step == "report":
-                # A repair reason passes the same validation in every step.
-                command += ["--repair", "Use the recorded inputs"]
-            assert run.main(command) == 0, step
+            assert run.main([step]) == 0, step
             path = root / "data" / "interaction" / "run" / "live" / f"{step}.json"
             states[step] = json.loads(path.read_bytes())
             assert states[step]["status"] == "completed"

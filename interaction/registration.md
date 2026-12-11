@@ -628,9 +628,9 @@ and [`docs/interaction/chat-latency-2026-12-03.txt`](../docs/interaction/chat-la
 
 The chat arm is not run in this registration. On 2026-12-03, individual replies
 took about 3 to 54 seconds against the client's 30-second limit, and one
-request failed all four attempts. The 44,000 one-at-a-time calls would take
-about a week, and scoring cannot start until simulation finishes. At the start
-of `closed-loop`, the run records chat as unusable with cause `NOT_RUN`. The
+request failed all four attempts. Scoring would have to wait for the 44,000
+one-at-a-time calls to finish. At the start of `closed-loop`, the run records
+chat as unusable with cause `NOT_RUN`. The
 commands send no chat requests, ask no questions in `recall`, spend nothing on
 chat, need no Vertex configuration and refuse `--end-chat`. All other text
 about the chat arm, its model, its request, its cap and its recall questions

@@ -12,7 +12,12 @@ def test_registration_chat_contract_has_only_the_registered_rules() -> None:
 
     text = (NOTE.parents[2] / "interaction" / "registration.md").read_text()
     section = text.split("### The chat arm\n\n", 1)[1].split("\n## Spending", 1)[0]
-    assert section == (
+    omission, implementation = section.split("\n\n", 1)
+    assert omission.startswith("The chat arm is not run in this registration.")
+    assert f"cause `{chat.Cause.NOT_RUN.name}`" in omission
+    assert "need no Vertex configuration and refuse `--end-chat`" in omission
+    assert chat.RUN is False
+    assert implementation == (
         "It plays one seat at a time. Its request is the participant instructions, the\n"
         'line "You are Player n.", the history as rendered for `prompted`, and then:\n'
         "\n"
@@ -142,17 +147,12 @@ def test_available_step_modules_and_remaining_work_are_explicit() -> None:
     ) in normal
     assert ("calibration, closed-loop, recall, held-out and report are implemented.") in normal
     open_items = registration.split("## Open before registration", 1)[1].split("\n## ", 1)[0]
-    assert [line for line in open_items.splitlines() if line.startswith("- ")][-2:] == [
-        "- Run the required checks.",
-        "- Confirm the Vertex prices and read date in Spending before creating the tag.",
-    ]
-    assert (
-        sum(
-            line.startswith("- ") and not line.startswith("- **DONE:**")
-            for line in open_items.splitlines()
-        )
-        == 2
-    )
+    assert "- **DONE:** the Vertex prices and read date are confirmed in Spending." in open_items
+    assert [
+        line
+        for line in open_items.splitlines()
+        if line.startswith("- ") and not line.startswith("- **DONE:**")
+    ] == ["- The maintainer confirms the required checks pass on the commit and creates the tag."]
     for name in ("steps.py", "simulation.py", "report.py"):
         assert f"| `src/zoon/interaction/{name}` | Existing today |" in registration
         assert (root / "src/zoon/interaction" / name).is_file()
@@ -182,15 +182,12 @@ def test_registration_resume_order_retries_and_files() -> None:
             "judge intent."
         ),
         (
-            "2. `python -m zoon.interaction.run closed-loop`: simulate all usable arms. Write\n"
-            "   each coded and prompted arm's logs and guarded digests when that arm "
-            "finishes.\n"
-            "   Write chat logs and their separate digests only on completion, after "
-            "replay against\n"
-            "   the verified transcript. Finish all simulation before any held-out "
+            "2. `python -m zoon.interaction.run closed-loop`: record the chat ending and\n"
+            "   simulate `zoon`, `alone` and `prompted`. Write each arm's logs and guarded\n"
+            "   digests when that arm finishes. Finish all simulation before any held-out "
             "group is read.\n"
-            "3. `python -m zoon.interaction.run recall`: ask the chat model the "
-            "recall questions.\n"
+            "3. `python -m zoon.interaction.run recall`: carry forward the chat ending and\n"
+            '   mark every recall question "not asked".\n'
             "4. `python -m zoon.interaction.run held-out`: the first step to read "
             "held-out groups.\n"
             "   Only this step may call the second sealing step that produces them. Make the\n"
@@ -203,10 +200,6 @@ def test_registration_resume_order_retries_and_files() -> None:
             "s model requests requires completed prerequisites;\nreport records terminal "
             "outcomes without requiring later steps that send model requests. The held-o"
             "ut prerequisite is completed simulation with recorded\ndigests."
-        ),
-        (
-            "Each model has its own cap, so exhausting the chat cap cannot end the run;\n"
-            "a configuration refusal can still prevent completion as described above."
         ),
         ("| `interaction/registration.md` | Existing today | This registration |"),
         ("| `interaction/` | Existing today | All interaction materials |"),

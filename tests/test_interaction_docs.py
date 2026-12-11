@@ -640,8 +640,9 @@ def test_prompted_prose_is_scope_and_record_only() -> None:
         "supplementary appendix, sections 5B and 5D. The other games use substituted parameters.\n"
         "\n"
         "The spending program reads training groups and held-out counts only. Its settings,\n"
-        "assumptions and output are recorded below. Vertex price confirmation remains due\n"
-        "before the tag. The format checks are outside the bound.\n"
+        "assumptions and output are recorded below. The draft registration records the\n"
+        "Vertex price confirmation and omits the chat arm. The format checks are outside "
+        "the bound.\n"
         "\n"
         "\n"
         "Output of `python -m zoon.interaction.budget`:\n"
@@ -652,14 +653,15 @@ def test_draft_status_does_not_reopen_completed_chat_work() -> None:
     root = NOTE.parents[2]
     readme = (root / "README.md").read_text()
     assert (
-        "chat requests, transcripts and replay, scoring and intervals, the fitted files, "
+        "Chat requests, transcripts and replay, scoring and intervals, the fitted files, "
         "power and coverage under the registered rules, the second seal, "
         "run guards and step state, "
         "calibration, closed-loop, recall, held-out and report "
         "are implemented and tested." in readme
     )
     assert "[operator notes](docs/interaction/running.md)" in readme
-    assert "Required checks and Vertex price confirmation precede the tag." in readme
+    assert "The registered commands omit the chat arm." in readme
+    assert "Required checks precede the tag." in readme
     design = " ".join((NOTE.parent / "design.md").read_text().split())
     assert (
         "The caps and the chat bound are filled from the spending script. "
@@ -684,15 +686,10 @@ def test_chat_probe_history_is_not_a_claim_about_registered_thinking() -> None:
 
 def test_registration_spending_cap_contract() -> None:
     text = (NOTE.parents[2] / "interaction" / "registration.md").read_text()
-    passage = text.split("Each model has its own cap", 1)[1].split(
-        "\n\n**Decision-model bound.", 1
-    )[0]
-    passage = "Each model has its own cap" + passage
+    passage = text.split("## Spending\n\n", 1)[1].split("\n\n**Decision-model bound.", 1)[0]
     assert passage == (
-        "Each model has its own cap, so exhausting the chat cap cannot end the run;\n"
-        "a configuration refusal can still prevent completion as described"
-        " above. **Decision-model cap in US dollars: 17.** **Chat-model ca"
-        "p in US dollars,\n"
+        "No chat spending occurs and the chat cap is unused. **Decision-model cap in US\n"
+        "dollars: 17.** **Chat-model cap in US dollars,\n"
         "recall included: 2544.** Count spending from reported tokens in recorded\n"
         "responses at the fixed prices. Retain and count unusable chat replies before\n"
         "retrying them. As in the pilot, do not send a call if that model's spent tokens'\n"
@@ -712,9 +709,11 @@ def test_registration_spending_cap_contract() -> None:
 
 def test_registration_calls_before_registration_contract() -> None:
     text = (NOTE.parents[2] / "interaction" / "registration.md").read_text()
-    passage = text.split("### Calls made before registration\n\n", 1)[1].split(
+    calls = text.split("### Calls made before registration\n\n", 1)[1].split(
         "\n### The chat arm", 1
     )[0]
+    passage, recent_calls = calls.split("\n\nOn 2026-12-03 ", 1)
+    passage += "\n"
     assert passage == (
         "The decision model was sent format-check requests twice, four calls each time,\n"
         "all on made-up histories: on 2026-11-20, before the request renderer was written,\n"
@@ -758,6 +757,13 @@ def test_registration_calls_before_registration_contract() -> None:
         " recorded in\n"
         "[`docs/interaction/output-limit.txt`](../docs/interaction/output-limit.txt).\n"
     )
+    for record in (
+        "format-check-decision-2026-12-03.txt",
+        "format-check-chat-2026-12-03.txt",
+        "chat-latency-2026-12-03.txt",
+    ):
+        assert f"(../docs/interaction/{record})" in recent_calls
+        assert (NOTE.parent / record).is_file()
 
 
 def test_registration_step_outcome_pointer_and_calibration_order() -> None:
