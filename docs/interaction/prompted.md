@@ -15,8 +15,8 @@ e2525760123, [doi:10.1073/pnas.2525760123](https://doi.org/10.1073/pnas.25257601
 supplementary appendix, sections 5B and 5D. The other games use substituted parameters.
 
 The spending program reads training groups and held-out counts only. Its settings,
-assumptions and output are recorded below. Vertex price confirmation remains due
-before the tag. The format checks are outside the bound.
+assumptions and output are recorded below. The draft registration records the
+Vertex price confirmation and omits the chat arm. The format checks are outside the bound.
 
 | Call | Calls | Input tokens at most | Output tokens at most | USD at most |
 |---|---:|---:|---:|---:|

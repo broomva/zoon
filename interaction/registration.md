@@ -304,7 +304,7 @@ for g in sorted(GAMES):
 ```
 
 `half[g][r]` is a set of simulated group numbers. Every arm uses the same one in
-that game and replicate, including `chat`. For replicate r, arm a, summary s,
+that game and replicate. For replicate r, arm a, summary s,
 game g, score each held-out group drawn by `human[g][r]` by the fair score
 against arm a's simulated groups numbered `half[g][r]`. Let `m[a, s, g]` be the mean over the
 drawn groups. The per-summary value is `sum over g of v[s, g] * m[a, s, g]`,
@@ -609,7 +609,33 @@ limit was set to 2048 and the 12 calls were run again at it: all 12 replies were
 usable, and the most thinking tokens in one reply was 359. These 64 calls are recorded in
 [`docs/interaction/output-limit.txt`](../docs/interaction/output-limit.txt).
 
+On 2026-12-03 the decision model was sent the four committed format-check
+requests once, and all four replies were usable. The chat model was sent the 12
+format-check calls once, and all 12 replies were usable, with at most 297
+thinking tokens in one reply. A second run of the same 12 ended in a transport
+interruption and printed nothing, so the number of its calls that were answered
+is unknown. One committed first-round request and one twentieth-round request
+were then sent with timing recorded. Of 4 requests under the client's 30-second
+limit, 3 were answered, 5 attempts timed out, and one request failed all four
+attempts. All 5 requests under a 240-second limit were answered, in 3.7 to 53.6
+seconds. There were also 3 model metadata requests. All generating requests used
+made-up histories. The records are
+[`docs/interaction/format-check-decision-2026-12-03.txt`](../docs/interaction/format-check-decision-2026-12-03.txt),
+[`docs/interaction/format-check-chat-2026-12-03.txt`](../docs/interaction/format-check-chat-2026-12-03.txt)
+and [`docs/interaction/chat-latency-2026-12-03.txt`](../docs/interaction/chat-latency-2026-12-03.txt).
+
 ### The chat arm
+
+The chat arm is not run in this registration. On 2026-12-03, individual replies
+took about 3 to 54 seconds against the client's 30-second limit, and one
+request failed all four attempts. Scoring would have to wait for the 44,000
+one-at-a-time calls to finish. At the start of `closed-loop`, the run records
+chat as unusable with cause `NOT_RUN`. The
+commands send no chat requests, ask no questions in `recall`, spend nothing on
+chat, need no Vertex configuration and refuse `--end-chat`. All other text
+about the chat arm, its model, its request, its cap and its recall questions
+describes code this run leaves unused. Where that text and this paragraph
+differ, this paragraph governs.
 
 It plays one seat at a time. Its request is the participant instructions, the
 line "You are Player n.", the history as rendered for `prompted`, and then:
@@ -657,8 +683,8 @@ same H3 composite, difference and interval. It changes no verdict.
 
 ## Spending
 
-Each model has its own cap, so exhausting the chat cap cannot end the run;
-a configuration refusal can still prevent completion as described above. **Decision-model cap in US dollars: 17.** **Chat-model cap in US dollars,
+No chat spending occurs and the chat cap is unused. **Decision-model cap in US
+dollars: 17.** **Chat-model cap in US dollars,
 recall included: 2544.** Count spending from reported tokens in recorded
 responses at the fixed prices. Retain and count unusable chat replies before
 retrying them. As in the pilot, do not send a call if that model's spent tokens'
@@ -693,13 +719,11 @@ per million output tokens, read on 2026-11-15.
 **Chat-model bound in US dollars: 2543.10329600.** The committed spending script
 produces this for one pass, including the recall requests, with at most 2048
 output tokens per call. Retries are paid from the same chat cap.
-Confirm the following values against the published
-[Vertex pricing page](https://cloud.google.com/vertex-ai/generative-ai/pricing)
-before tagging.
-
-- **Vertex prices to confirm.** 4.00 US dollars per million input tokens and
-  20.00 US dollars per million output tokens.
-- **Vertex read date to confirm.** 2026-11-21 (provisional).
+The [Vertex pricing page](https://cloud.google.com/vertex-ai/generative-ai/pricing)
+was read on 2026-12-03. At the standard tier for `gemini-4-carbon`, it lists
+4.00 US dollars per million input tokens and 20.00 US dollars per million output
+tokens on the global endpoint, and 4.40 and 22.00 on non-global endpoints. The
+unused bound uses the global prices.
 Prices for `gemini-4-carbon` were read on 2026-11-21 from the provider's
 [pricing page](https://ai.google.dev/gemini-api/docs/pricing). Its listed price changes on
 2026-12-01; the bound uses the higher price. The lower price runs through
@@ -720,11 +744,11 @@ Run them in this order:
 
 1. `python -m zoon.interaction.run calibrate`: make the recalibration calls and the
    disguise calls; fit and save recalibration. Do not refit the primary coded arms.
-2. `python -m zoon.interaction.run closed-loop`: simulate all usable arms. Write
-   each coded and prompted arm's logs and guarded digests when that arm finishes.
-   Write chat logs and their separate digests only on completion, after replay against
-   the verified transcript. Finish all simulation before any held-out group is read.
-3. `python -m zoon.interaction.run recall`: ask the chat model the recall questions.
+2. `python -m zoon.interaction.run closed-loop`: record the chat ending and
+   simulate `zoon`, `alone` and `prompted`. Write each arm's logs and guarded
+   digests when that arm finishes. Finish all simulation before any held-out group is read.
+3. `python -m zoon.interaction.run recall`: carry forward the chat ending and
+   mark every recall question "not asked".
 4. `python -m zoon.interaction.run held-out`: the first step to read held-out groups.
    Only this step may call the second sealing step that produces them. Make the
    open-loop calls and score H2 and H3. An unusable chat arm does not block it.
@@ -839,8 +863,9 @@ None of the following changes either verdict:
 ### The recognition check
 
 The decision model may have seen the paper or the data in training, it cannot
-be asked, and no adjustment is made; the disguise run is the only control. Ask
-the chat model once for each of the eight games, using `prompted.recall`: the committed instructions followed by:
+be asked, and no adjustment is made; the disguise run is the only control. When
+chat is enabled, the code asks the chat model once for each of the eight games,
+using `prompted.recall`: the committed instructions followed by:
 
 > Do you recognise this experiment? If so, name the study and give its average contributions, in points, for each player type. Otherwise answer unknown.
 
@@ -866,8 +891,8 @@ nothing and is not run closed loop.
 
 ## Changes from the design note as it stood before this file
 
-- Recall goes to the chat model, not the decision model. Registered string keys
-  replace judging whether an answer names the study or gives its averages.
+- The recall code uses the chat model. Registered string keys replace judging
+  whether an answer names the study or gives its averages.
 - The chat model, settings, point request, reply rule and per-decision calls are
   fixed here. It bypasses the band step.
 - H3 includes simulation error through a shared half-ensemble per game and
@@ -911,8 +936,8 @@ nothing and is not run closed loop.
   the H2 training estimate 0.0209 under the common scoring floor.
 - **DONE:** tests cover chat storage interruptions and unassigned game-log
   paths. The [operator notes](../docs/interaction/running.md) cover running and resuming the test.
-- Run the required checks.
-- Confirm the Vertex prices and read date in Spending before creating the tag.
+- **DONE:** the Vertex prices and read date are confirmed in Spending.
+- The maintainer confirms the required checks pass on the commit and creates the tag.
 
 ## What is not tested
 

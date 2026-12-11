@@ -312,7 +312,7 @@ there is none. Whatever happens is published, as with the pilot.
 The draft pre-registration fixes the arms, fitting and committed numbers, band table,
 measures, thresholds, intervals, streams, prompted and chat rules, controls, stopping rules
 and order of work. Its "Open before registration" list leaves the required checks
-and confirmation of the Vertex prices and read date before the tag. The committed
+before the tag. The registered commands omit the chat arm. The committed
 script computes power and coverage on training groups and reproduces the H2
 training estimate 0.0209 under the common scoring floor. Its output is in
 [power.md](power.md) and quoted in the registration. The caps and the chat bound

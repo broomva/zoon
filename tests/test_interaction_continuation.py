@@ -227,6 +227,7 @@ def test_step_commands_use_stub_storage_and_print_recognition_in_full(
             super().__init__(root, simulation_groups=1, chat_client=Replies(), **kwargs)
 
     monkeypatch.setenv("ZOON_INTERACTION_DATA", str(storage))
+    monkeypatch.setattr(chat, "RUN", True)
     monkeypatch.setattr(run, "Run", LocalRun)
     for command in ("calibrate", "closed-loop", "recall"):
         assert run.main([command, "--stub"]) == 0

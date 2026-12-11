@@ -1,0 +1,24 @@
+# 30-second limit (the client's)
+HTTP 200 in 9.7s ations/global/publishers/google/models/gemini-4-carbon:generateContent
+ASK 2-AI-type-0-round-1.txt #0: ok in 9.7s text='36'
+HTTP 200 in 2.8s ations/global/publishers/google/models/gemini-4-carbon:generateContent
+ASK 2-AI-type-0-round-1.txt #1: ok in 2.8s text='36'
+TimeoutError in 30.1s ations/global/publishers/google/models/gemini-4-carbon:generateContent
+HTTP 200 in 3.1s ations/global/publishers/google/models/gemini-4-carbon:generateContent
+ASK 2-AI-type-0-round-20.txt #0: ok in 34.2s text='10'
+TimeoutError in 30.1s ations/global/publishers/google/models/gemini-4-carbon:generateContent
+TimeoutError in 30.1s ations/global/publishers/google/models/gemini-4-carbon:generateContent
+TimeoutError in 30.2s ations/global/publishers/google/models/gemini-4-carbon:generateContent
+TimeoutError in 30.1s ations/global/publishers/google/models/gemini-4-carbon:generateContent
+ASK 2-AI-type-0-round-20.txt #1: TransportInterruption in 127.4s
+# 240-second limit
+HTTP 200 in 53.6s ations/global/publishers/google/models/gemini-4-carbon:generateContent
+ASK 2-AI-type-0-round-20.txt #0: ok in 53.6s text='15' thinking=0 out=6
+HTTP 200 in 29.3s ations/global/publishers/google/models/gemini-4-carbon:generateContent
+ASK 2-AI-type-0-round-20.txt #1: ok in 29.3s text='0' thinking=0 out=5
+HTTP 200 in 5.2s ations/global/publishers/google/models/gemini-4-carbon:generateContent
+ASK 2-AI-type-0-round-20.txt #2: ok in 5.2s text='12' thinking=0 out=6
+HTTP 200 in 5.4s ations/global/publishers/google/models/gemini-4-carbon:generateContent
+ASK 2-AI-type-0-round-20.txt #3: ok in 5.4s text='0' thinking=0 out=5
+HTTP 200 in 3.7s ations/global/publishers/google/models/gemini-4-carbon:generateContent
+ASK 2-AI-type-0-round-20.txt #4: ok in 3.7s text='0' thinking=0 out=5

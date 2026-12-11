@@ -15,6 +15,11 @@ from zoon.pilot import clients
 pytest_plugins = ("tests.test_interaction_step_faults",)
 
 
+@pytest.fixture(autouse=True)
+def enable_chat_for_operator_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(chat, "RUN", True)
+
+
 @contextmanager
 def connected(
     runner: run.Run, stage: str = "generating request", answers: tuple[Answer, ...] = (Answer(503),)
@@ -437,6 +442,17 @@ def test_project_reason_refuses_before_work(
     ):
         runner.execute(step, **{flag: "contains fixture-project"})
     assert not requests
+
+
+def test_omitting_chat_still_refuses_project_in_repair_reason(
+    runs: Factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = runs()
+    runner.guard.run_chat = False
+    monkeypatch.setenv("ZOON_VERTEX_PROJECT", "fixture-project")
+
+    with pytest.raises(clients.GuardRefusal, match="connection metadata"):
+        runner.execute("calibrate", repair="contains fixture-project")
 
 
 @pytest.mark.parametrize("step", ["closed-loop", "recall"])
